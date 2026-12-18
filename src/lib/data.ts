@@ -48,6 +48,12 @@ const KNOWN_HVRK_THUMBNAILS: Record<string, string> = {
   "viralreelai-bundle": "viralreelai-bundle.png",
 };
 
+// Known-missing thumbnail objects (no file on hvrk as of 2026-12-18).
+const KNOWN_MISSING_HVRK_THUMBNAILS = new Set([
+  "agentic-agency-bundle-complete-local-marketing-system",
+  "personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount",
+]);
+
 function storagePublicBase(): string {
   return (
     process.env.SUPABASE_STORAGE_URL ||
@@ -82,7 +88,11 @@ function normalizePublicStorageUrl(url: string | null | undefined, slug?: string
     if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
       return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
     }
-    // No known file for this slug (e.g. missing thumbnail) — keep host swap as best-effort.
+    // Known-missing file: return null so UI falls back to logo instead of a broken image.
+    if (slug && KNOWN_MISSING_HVRK_THUMBNAILS.has(slug)) {
+      return null;
+    }
+    // Unknown slug — best-effort host swap.
     return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);
   }
   return url;
