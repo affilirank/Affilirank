@@ -31,33 +31,66 @@ import {
 
 const BROKEN_STORAGE_HOST = "mckqmyekgnpzhjdcqqxg.supabase.co";
 const WORKING_STORAGE_HOST = "hvrkdbmsfwrhnabefcmw.supabase.co";
+const WORKING_STORAGE_BASE = `https://${WORKING_STORAGE_HOST}`;
 
-function normalizePublicStorageUrl(url: string | null | undefined): string | null {
+// Verified hvrk preview files (2026-12-18). Maps deal slug -> filename in previews/deals/.
+const KNOWN_HVRK_THUMBNAILS: Record<string, string> = {
+  "superaffiliatesai-bundle": "superaffiliatesai-bundle.png",
+  "onemanarmy-deploy-your-ai-army-in-5-minutes": "onemanarmy-deploy-your-ai-army-in-5-minutes.png",
+  "writix-all-inclusive": "writix-all-inclusive.png",
+  "viralrevenueai": "viralrevenueai.png",
+  "callfluent-2-0-bundle-callfluent-ai": "callfluent-2-0-bundle-callfluent-ai.png",
+  "sora-ai-unlimited": "dont-close-sora-ai-unlimited.png",
+  "contentclaw-bundle": "contentclaw-bundle.png",
+  "signal-droid": "signal-droid.png",
+  "virofeed-ai-live": "virofeed-ai-live.png",
+  "browseragent-bundle": "browseragent-bundle.png",
+  "viralreelai-bundle": "viralreelai-bundle.png",
+};
+
+function storagePublicBase(): string {
+  return (
+    process.env.SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL ||
+    WORKING_STORAGE_BASE
+  )
+    .trim()
+    .replace(/\/$/, "");
+}
+
+function normalizePublicStorageUrl(url: string | null | undefined, slug?: string): string | null {
   if (!url) return url ?? null;
   const configuredBase = (
     process.env.SUPABASE_STORAGE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL ||
     ""
   ).trim().replace(/\/$/, "");
+
+  // Explicit storage base configured: rewrite any Supabase public storage URL to it.
   if (configuredBase && url.includes("/storage/v1/object/public/")) {
     try {
       const u = new URL(url);
       const m = u.pathname.match(/\/storage\/v1\/object\/public\/(.*)$/);
       if (m) return `${configuredBase}/storage/v1/object/public/${m[1]}`;
     } catch {
-      // fall through to host-based fix
+      // fall through
     }
   }
-  // Known-broken project host (objects missing) -> known-good host (verified public files).
+
+  // Known broken mckq host: map to verified hvrk file by slug when available.
   if (url.includes(BROKEN_STORAGE_HOST)) {
+    if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
+      return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
+    }
+    // No known file for this slug (e.g. missing thumbnail) — keep host swap as best-effort.
     return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);
   }
   return url;
 }
 
-function normalizeDeal<T extends { hero_image?: string | null }>(deal: T): T {
+function normalizeDeal<T extends { hero_image?: string | null; slug?: string }>(deal: T): T {
   if (!deal || !deal.hero_image) return deal;
-  const fixed = normalizePublicStorageUrl(deal.hero_image);
+  const fixed = normalizePublicStorageUrl(deal.hero_image, deal.slug);
   if (fixed === deal.hero_image) return deal;
   return { ...deal, hero_image: fixed };
 }
