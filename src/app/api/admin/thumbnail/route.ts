@@ -6,6 +6,7 @@ import { generateAiThumbnail } from "@/lib/thumbnail";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 /**
  * POST /api/admin/thumbnail
@@ -31,11 +32,21 @@ export async function POST(request: NextRequest) {
 
   try {
     const result = await generateAiThumbnail(tenant.id, deal);
+    console.info("[thumbnail] generated", {
+      tenantId: tenant.id,
+      dealId: deal.id,
+      slug: deal.slug,
+    });
     return NextResponse.json(result);
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Thumbnail generation failed" },
-      { status: 500 }
-    );
+    const message =
+      error instanceof Error ? error.message : "Thumbnail generation failed";
+    console.error("[thumbnail] generation failed", {
+      tenantId: tenant.id,
+      dealId: deal.id,
+      slug: deal.slug,
+      error: message,
+    });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

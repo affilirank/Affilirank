@@ -95,13 +95,21 @@ export default async function RootLayout({
     ),
   ]);
 
+  const supabaseDns = (
+    process.env.SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/$/, "");
+
   return (
     <html lang="en" className="dark">
       <head>
         {VIDEO_HOSTS.map((h) => (
           <link key={h} rel="preconnect" href={h} />
         ))}
-        <link rel="dns-prefetch" href="https://mckqmyekgnpzhjdcqqxg.supabase.co" />
+        {supabaseDns ? <link rel="dns-prefetch" href={supabaseDns} /> : null}
       </head>
       <body className={`${inter.variable} ${spaceGrotesk.variable}`}>
         <script

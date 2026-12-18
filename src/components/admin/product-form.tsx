@@ -292,7 +292,7 @@ export function ProductFormPanel({
           </div>
 
           <div>
-            <label className={label}>Bundle JVZoo URL *</label>
+            <label className={label}>Bundle JVZoo URL * (required to publish)</label>
             <input
               className={cn(input, "font-mono text-xs")}
               value={draft.bundle_url ?? ""}
@@ -300,8 +300,9 @@ export function ProductFormPanel({
               placeholder="https://www.jvzoo.com/b/123456/999998"
             />
             <p className="mt-1 text-[11px] text-white/35">
-              The bundle-tier JVZoo link (larger price). Required — every deal
-              needs both a front-end and a bundle link.
+              The bundle-tier JVZoo link (larger price). Every deal needs both a
+              front-end and a bundle link before publishing; you can still save a
+              draft while it&apos;s missing.
             </p>
           </div>
 
@@ -387,36 +388,53 @@ export function ProductFormPanel({
         </div>
 
         {/* Footer actions */}
-        <div className="flex gap-2.5 border-t border-white/10 px-5 py-4">
-          <button
-            onClick={() => submit(false)}
-            disabled={
-              busy ||
-              !draft.title.trim() ||
-              !draft.affiliate_url.trim() ||
-              !draft.bundle_url?.trim()
-            }
-            className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-bold text-white/80 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Save className="h-4 w-4" /> Save Draft
-          </button>
-          <button
-            onClick={() => submit(true)}
-            disabled={
-              busy ||
-              !draft.title.trim() ||
-              !draft.affiliate_url.trim() ||
-              !draft.bundle_url?.trim()
-            }
-            className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-500 px-4 py-3 text-sm font-bold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 cta-glow"
-          >
-            {busy ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Rocket className="h-4 w-4" />
-            )}
-            Publish to Stream
-          </button>
+        <div className="border-t border-white/10 px-5 py-4">
+          {(() => {
+            const missing: string[] = [];
+            if (!draft.title.trim()) missing.push("Title");
+            if (!draft.affiliate_url.trim()) missing.push("Front-end JVZoo URL");
+            if (!draft.bundle_url?.trim()) missing.push("Bundle JVZoo URL");
+            const missingDraft = missing.filter((m) => m !== "Bundle JVZoo URL");
+            return (
+              <>
+                {missing.length > 0 && (
+                  <div className="mb-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100/90">
+                    <span className="font-semibold">Missing for publish:</span>{" "}
+                    {missing.join(", ")}.
+                    {missingDraft.length === 0 && missing.includes("Bundle JVZoo URL")
+                      ? " You can still save a draft, but publish stays blocked until the bundle URL is set."
+                      : " Draft save requires title and front-end URL."}
+                  </div>
+                )}
+                <div className="flex gap-2.5">
+                  <button
+                    onClick={() => submit(false)}
+                    disabled={busy || !draft.title.trim() || !draft.affiliate_url.trim()}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-bold text-white/80 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Save className="h-4 w-4" /> Save Draft
+                  </button>
+                  <button
+                    onClick={() => submit(true)}
+                    disabled={
+                      busy ||
+                      !draft.title.trim() ||
+                      !draft.affiliate_url.trim() ||
+                      !draft.bundle_url?.trim()
+                    }
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-500 px-4 py-3 text-sm font-bold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 cta-glow"
+                  >
+                    {busy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Rocket className="h-4 w-4" />
+                    )}
+                    Publish to Stream
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </div>
       </motion.div>
     </motion.div>

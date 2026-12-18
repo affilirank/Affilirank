@@ -39,26 +39,32 @@ function HeroFill({
   /** First card in the stream — eager-load so playback starts instantly. */
   priority?: boolean;
 }) {
+  const [imgSrc, setImgSrc] = useState(src);
+  useEffect(() => {
+    setImgSrc(src);
+  }, [src]);
   const common = "absolute inset-0 h-full w-full";
   return (
     <>
       {/* Blurred backdrop: a tiny blurred variant is enough, so the browser
           never downloads the full-res PNG twice for one card. */}
       <Image
-        src={src}
+        src={imgSrc}
         alt=""
         fill
         sizes="128px"
         priority={priority}
         className={cn(common, "scale-110 object-cover opacity-40 blur-2xl")}
+        onError={() => setImgSrc("/logo.svg")}
       />
       <Image
-        src={src}
+        src={imgSrc}
         alt=""
         fill
         sizes="(max-width: 768px) 100vw, 60vw"
         priority={priority}
         className={cn(common, "m-auto object-contain")}
+        onError={() => setImgSrc("/logo.svg")}
       />
     </>
   );

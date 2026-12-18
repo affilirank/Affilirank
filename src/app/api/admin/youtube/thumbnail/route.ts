@@ -30,7 +30,11 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const base = (
+    process.env.SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  ).trim();
   if (!base) {
     return NextResponse.json(
       { error: "Supabase storage is not configured" },

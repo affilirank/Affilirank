@@ -1,3 +1,4 @@
+import { createClient } from "@supabase/supabase-js";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import { getYoutubeAuth } from "@/lib/youtube";
 import type { Deal } from "@/lib/types";
@@ -31,6 +32,29 @@ const GIG_EXPRESSIONS = [
 
 interface InlineImage {
   inline_data: { mime_type: string; data: string };
+}
+
+function getStorageConfig() {
+  const url = (
+    process.env.SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  ).trim();
+  const serviceKey = (
+    process.env.SUPABASE_STORAGE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    ""
+  ).trim();
+  return { url: url.replace(/\/$/, ""), serviceKey };
+}
+
+function getStorageClient() {
+  const { url, serviceKey } = getStorageConfig();
+  if (!url || !serviceKey) return null;
+  // Use a plain client for storage ops so storage can be decoupled from the DB project.
+  return createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
 async function getGeminiKey(tenantId: string): Promise<string> {
@@ -133,13 +157,15 @@ async function genImage(
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(90_000),
   });
   if (!res.ok) {
     if (model !== FALLBACK_MODEL) {
       return genImage(prompt, images, key, FALLBACK_MODEL);
     }
+    const text = await res.text().catch(() => "");
     throw new Error(
-      `Gemini API HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`
+      `Gemini API HTTP ${res.status}: ${text.slice(0, 300)}`
     );
   }
   const resp = await res.json();
@@ -151,6 +177,28 @@ async function genImage(
     }
   }
   throw new Error("No image in Gemini response");
+}
+
+async function assertPublicObject(url: string): Promise<void> {
+  const res = await fetch(url, {
+    method: "HEAD",
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    // Some storage setups don't like HEAD; try a ranged GET.
+    const get = await fetch(url, {
+      method: "GET",
+      headers: { Range: "bytes=0-0" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!get.ok) {
+      throw new Error(
+        `Thumbnail uploaded but public URL is not reachable (HTTP ${get.status}). Check that the 'previews' bucket exists and is public in the storage project.`
+      );
+    }
+  }
 }
 
 /**
@@ -181,13 +229,25 @@ export async function generateAiThumbnail(
   const sb = await createSupabaseServerClient();
   if (!sb) throw new Error("Supabase is not configured");
 
+  const storage = getStorageClient();
+  if (!storage) throw new Error("Supabase storage is not configured");
+
+  const { url: storageBase } = getStorageConfig();
+  if (!storageBase) throw new Error("Supabase storage URL is not configured");
+
+  // Canonical path: namespaced by tenant for multi-tenant safety.
   const path = `deals/${tenantId}/${deal.slug}.png`;
-  const { error } = await sb.storage
+  const { error } = await storage.storage
     .from("previews")
     .upload(path, data, { contentType: "image/png", upsert: true });
-  if (error) throw new Error(`Storage upload failed: ${error.message}`);
+  if (error) {
+    throw new Error(`Storage upload failed: ${error.message}`);
+  }
 
-  const heroImage = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/previews/${path}`;
+  const heroImage = `${storageBase}/storage/v1/object/public/previews/${path}`;
+
+  // Confirm the object is publicly reachable before persisting the URL.
+  await assertPublicObject(heroImage);
 
   const { error: upErr } = await sb
     .from("products")

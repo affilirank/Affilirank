@@ -29,6 +29,43 @@ import {
   resolveLicense,
 } from "@/lib/licensing";
 
+const BROKEN_STORAGE_HOST = "mckqmyekgnpzhjdcqqxg.supabase.co";
+const WORKING_STORAGE_HOST = "hvrkdbmsfwrhnabefcmw.supabase.co";
+
+function normalizePublicStorageUrl(url: string | null | undefined): string | null {
+  if (!url) return url ?? null;
+  const configuredBase = (
+    process.env.SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL ||
+    ""
+  ).trim().replace(/\/$/, "");
+  if (configuredBase && url.includes("/storage/v1/object/public/")) {
+    try {
+      const u = new URL(url);
+      const m = u.pathname.match(/\/storage\/v1\/object\/public\/(.*)$/);
+      if (m) return `${configuredBase}/storage/v1/object/public/${m[1]}`;
+    } catch {
+      // fall through to host-based fix
+    }
+  }
+  // Known-broken project host (objects missing) -> known-good host (verified public files).
+  if (url.includes(BROKEN_STORAGE_HOST)) {
+    return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);
+  }
+  return url;
+}
+
+function normalizeDeal<T extends { hero_image?: string | null }>(deal: T): T {
+  if (!deal || !deal.hero_image) return deal;
+  const fixed = normalizePublicStorageUrl(deal.hero_image);
+  if (fixed === deal.hero_image) return deal;
+  return { ...deal, hero_image: fixed };
+}
+
+function normalizeDeals<T extends { hero_image?: string | null }>(deals: T[]): T[] {
+  return deals.map(normalizeDeal);
+}
+
 /**
  * Unified server data layer — multi-tenant.
  *
@@ -39,10 +76,10 @@ import {
  */
 
 export async function getPublishedDeals(tenantId: string): Promise<Deal[]> {
-  if (isMockMode()) return mockGetPublishedDeals();
+  if (isMockMode()) return normalizeDeals(mockGetPublishedDeals());
 
   const sb = await createSupabaseServerClient();
-  if (!sb) return mockGetPublishedDeals();
+  if (!sb) return normalizeDeals(mockGetPublishedDeals());
 
   const { data, error } = await sb
     .from("products")
@@ -52,18 +89,24 @@ export async function getPublishedDeals(tenantId: string): Promise<Deal[]> {
     .order("featured", { ascending: false })
     .order("sort_order", { ascending: true });
 
-  if (error || !data) return mockGetPublishedDeals();
-  return data as Deal[];
+  if (error || !data) return normalizeDeals(mockGetPublishedDeals());
+  return normalizeDeals(data as Deal[]);
 }
 
 export async function getDealBySlug(
   tenantId: string,
   slug: string
 ): Promise<Deal | null> {
-  if (isMockMode()) return mockGetDealBySlug(slug);
+  if (isMockMode()) {
+    const d = mockGetDealBySlug(slug);
+    return d ? normalizeDeal(d) : null;
+  }
 
   const sb = await createSupabaseServerClient();
-  if (!sb) return mockGetDealBySlug(slug);
+  if (!sb) {
+    const d = mockGetDealBySlug(slug);
+    return d ? normalizeDeal(d) : null;
+  }
 
   const { data, error } = await sb
     .from("products")
@@ -72,18 +115,27 @@ export async function getDealBySlug(
     .eq("slug", slug)
     .maybeSingle();
 
-  if (error || !data) return mockGetDealBySlug(slug);
-  return data as Deal;
+  if (error || !data) {
+    const d = mockGetDealBySlug(slug);
+    return d ? normalizeDeal(d) : null;
+  }
+  return normalizeDeal(data as Deal);
 }
 
 export async function getDealById(
   tenantId: string,
   id: string
 ): Promise<Deal | null> {
-  if (isMockMode()) return mockGetDealById(id);
+  if (isMockMode()) {
+    const d = mockGetDealById(id);
+    return d ? normalizeDeal(d) : null;
+  }
 
   const sb = await createSupabaseServerClient();
-  if (!sb) return mockGetDealById(id);
+  if (!sb) {
+    const d = mockGetDealById(id);
+    return d ? normalizeDeal(d) : null;
+  }
 
   const { data, error } = await sb
     .from("products")
@@ -92,15 +144,15 @@ export async function getDealById(
     .eq("id", id)
     .maybeSingle();
 
-  if (error || !data) return mockGetDealById(id);
-  return data as Deal;
+  if (error || !data) return null;
+  return normalizeDeal(data as Deal);
 }
 
 export async function getAllDeals(tenantId: string): Promise<Deal[]> {
-  if (isMockMode()) return mockListDeals();
+  if (isMockMode()) return normalizeDeals(mockListDeals());
 
   const sb = await createSupabaseServerClient();
-  if (!sb) return mockListDeals();
+  if (!sb) return normalizeDeals(mockListDeals());
 
   const { data, error } = await sb
     .from("products")
@@ -108,8 +160,8 @@ export async function getAllDeals(tenantId: string): Promise<Deal[]> {
     .eq("tenant_id", tenantId)
     .order("created_at", { ascending: false });
 
-  if (error || !data) return mockListDeals();
-  return data as Deal[];
+  if (error || !data) return normalizeDeals(mockListDeals());
+  return normalizeDeals(data as Deal[]);
 }
 
 function uniqueSlug(title: string, existingSlugs: string[]): string {

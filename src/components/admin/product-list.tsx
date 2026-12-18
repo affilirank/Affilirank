@@ -35,7 +35,7 @@ export function ProductList({
   onTogglePublish: (deal: Deal) => void;
   onEdit: (deal: Deal) => void;
   onDelete: (id: string) => void;
-  onGenerateThumbnail: (deal: Deal) => void;
+  onGenerateThumbnail: (deal: Deal) => void | Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [onlyLive, setOnlyLive] = useState(false);
@@ -215,9 +215,13 @@ export function ProductList({
                 {/* Actions */}
                 <div className="flex items-center gap-1.5 sm:justify-end">
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       setThumbing(deal.id);
-                      onGenerateThumbnail(deal);
+                      try {
+                        await onGenerateThumbnail(deal);
+                      } finally {
+                        setThumbing(null);
+                      }
                     }}
                     disabled={thumbing === deal.id}
                     title="Generate AI thumbnail"
