@@ -407,9 +407,9 @@ export async function syncBlogForDeal(
   const sb = await createSupabaseServerClient();
   if (!sb) return mockUpsertBlogPost(post);
 
-  // Let Postgres own the id — upsert is keyed on the composite unique index
-  // (tenant_id, deal_id) created in migration 0009. A bare `deal_id` conflict
-  // target fails with "no unique constraint" after multi-tenant migration.
+  // Avoid ON CONFLICT entirely: older deployments may not have the composite
+  // unique index from migration 0009, and a bare `deal_id` conflict target
+  // fails with "no unique constraint matching the ON CONFLICT specification".
   const row = {
     deal_id: post.deal_id,
     tenant_id: tenantId,
@@ -426,13 +426,25 @@ export async function syncBlogForDeal(
     sections: post.sections,
     faq: post.faq,
   };
-  const { data, error } = await sb
+  const { data: existing, error: findError } = await sb
     .from("blog_posts")
-    .upsert(row, { onConflict: "tenant_id,deal_id" })
-    .select("*")
-    .single();
+    .select("id")
+    .eq("tenant_id", tenantId)
+    .eq("deal_id", post.deal_id)
+    .limit(1)
+    .maybeSingle();
+  if (findError) throw new Error(`[blog-lookup] ${findError.message}`);
 
-  if (error) throw new Error(error.message);
+  const { data, error } = existing
+    ? await sb
+        .from("blog_posts")
+        .update(row)
+        .eq("id", existing.id as string)
+        .select("*")
+        .single()
+    : await sb.from("blog_posts").insert(row).select("*").single();
+
+  if (error) throw new Error(`[${existing ? "blog-update" : "blog-insert"}] ${error.message}`);
   return data as BlogPost;
 }
 
