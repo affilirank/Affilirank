@@ -47,14 +47,23 @@ export function publicObjectUrl(path: string): string {
   return `${getPublicStorageBase()}/storage/v1/object/public/${STORAGE_BUCKET}/${path.replace(/^\/+/, "")}`;
 }
 
-/** Confirm an object is publicly reachable before persisting its URL. */
+function isImageContentType(ct: string | null): boolean {
+  const v = (ct || "").toLowerCase();
+  return v.startsWith("image/") || v.includes("application/octet-stream");
+}
+
+/** Confirm an object is publicly reachable as an image before persisting its URL. */
 export async function assertPublicObject(url: string): Promise<void> {
   const head = await fetch(url, {
     method: "HEAD",
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
-  if (head?.ok) return;
+  if (head?.ok) {
+    const ct = head.headers.get("content-type");
+    if (isImageContentType(ct)) return;
+    // Some CDNs omit content-type on HEAD; fall through to GET.
+  }
 
   const get = await fetch(url, {
     method: "GET",
@@ -64,7 +73,13 @@ export async function assertPublicObject(url: string): Promise<void> {
   }).catch(() => null);
   if (!get?.ok) {
     throw new Error(
-      `Object uploaded but public URL is not reachable (HTTP ${get?.status ?? "network error"}). Check the '${STORAGE_BUCKET}' bucket exists and is public in the storage project.`
+      `Object uploaded but public URL is not reachable (HTTP ${get?.status ?? "network error"}). Check the '${STORAGE_BUCKET}' bucket exists and is public in the storage project. URL: ${url}`
+    );
+  }
+  const ct = get.headers.get("content-type");
+  if (!isImageContentType(ct)) {
+    throw new Error(
+      `Public URL did not return an image (HTTP ${get.status}, content-type: ${ct || "unknown"}). URL: ${url}`
     );
   }
 }
