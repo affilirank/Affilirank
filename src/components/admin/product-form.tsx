@@ -8,10 +8,12 @@ import {
   Rocket,
   Loader2,
   Calendar,
+  Upload,
 } from "lucide-react";
 import type { DealDraft, VideoType, DealTag } from "@/lib/types";
 import { CATEGORIES } from "@/lib/constants";
-import { cn } from "@/lib/utils";
+import { cn, slugify } from "@/lib/utils";
+import { adminApi } from "@/components/admin/client";
 
 /**
  * Manual override editor — every field on a deal is editable here before
@@ -31,6 +33,9 @@ export function ProductFormPanel({
   onSave: (draft: DealDraft, id: string, publish: boolean) => void;
 }) {
   const [draft, setDraft] = useState<DealDraft>(initial);
+  const [heroFile, setHeroFile] = useState<File | null>(null);
+  const [heroUploading, setHeroUploading] = useState(false);
+  const [heroMessage, setHeroMessage] = useState<string | null>(null);
 
   const set = <K extends keyof DealDraft>(key: K, value: DealDraft[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
@@ -223,6 +228,66 @@ export function ProductFormPanel({
               onChange={(e) => set("hero_image", e.target.value || null)}
               placeholder="https://…/cover.jpg"
             />
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={(e) => {
+                  setHeroFile(e.target.files?.[0] ?? null);
+                  setHeroMessage(null);
+                }}
+                className="min-w-0 flex-1 text-[11px] text-white/60 file:mr-2 file:rounded-lg file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-[11px] file:font-semibold file:text-white/80 hover:file:bg-white/20"
+              />
+              <button
+                type="button"
+                disabled={!heroFile || heroUploading || busy}
+                onClick={async () => {
+                  if (!heroFile) return;
+                  setHeroUploading(true);
+                  setHeroMessage(null);
+                  try {
+                    const slug = slugify(draft.title) || "deal";
+                    const res = await adminApi.uploadHeroImage(
+                      heroFile,
+                      slug,
+                      id === "new" ? undefined : id
+                    );
+                    set("hero_image", res.hero_image);
+                    setHeroMessage("Uploaded to storage — saved to this deal.");
+                  } catch (e) {
+                    setHeroMessage(
+                      e instanceof Error ? e.message : "Upload failed"
+                    );
+                  } finally {
+                    setHeroUploading(false);
+                  }
+                }}
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-violet-400/30 bg-violet-500/15 px-3 text-[11px] font-semibold text-violet-100 transition hover:bg-violet-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {heroUploading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                Upload to storage
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-white/35">
+              Uploads the image bytes into the public Supabase `previews` bucket
+              and sets this deal to the permanent public URL.
+            </p>
+            {heroMessage && (
+              <p
+                className={cn(
+                  "mt-1 text-[11px]",
+                  heroMessage.startsWith("Uploaded")
+                    ? "text-emerald-300"
+                    : "text-amber-300"
+                )}
+              >
+                {heroMessage}
+              </p>
+            )}
           </div>
 
           <div>

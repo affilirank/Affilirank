@@ -55,8 +55,21 @@ async function resolveShareImage(
     ? deal.hero_image.replace("/previews/deals/", "/previews/og/")
     : null;
   if (ogFromHero) candidates.push(ogFromHero);
-  if (deal.hero_image) candidates.push(deal.hero_image);
-  const storageBase = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (deal.hero_image) {
+    candidates.push(
+      deal.hero_image.startsWith("/")
+        ? `${SITE_URL.replace(/\/$/, "")}${deal.hero_image}`
+        : deal.hero_image
+    );
+  }
+  const storageBase = (
+    process.env.SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/$/, "");
   if (storageBase) {
     const root = `${storageBase.replace(/\/$/, "")}/storage/v1/object/public/previews`;
     candidates.push(
@@ -67,7 +80,7 @@ async function resolveShareImage(
     );
   }
 
-  let resolved = `${SITE_URL}/og-default.png`;
+  let resolved = `${SITE_URL.replace(/\/$/, "")}/og-default.png`;
   for (const candidate of candidates) {
     if (await headOk(candidate)) {
       resolved = candidate;

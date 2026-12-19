@@ -1,5 +1,10 @@
-import { createClient } from "@supabase/supabase-js";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
+import {
+  STORAGE_BUCKET,
+  assertPublicObject,
+  getStorageClient,
+  publicObjectUrl,
+} from "@/lib/storage";
 import { getYoutubeAuth } from "@/lib/youtube";
 import type { Deal } from "@/lib/types";
 
@@ -34,29 +39,6 @@ interface InlineImage {
   inline_data: { mime_type: string; data: string };
 }
 
-function getStorageConfig() {
-  const url = (
-    process.env.SUPABASE_STORAGE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    ""
-  ).trim();
-  const serviceKey = (
-    process.env.SUPABASE_STORAGE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    ""
-  ).trim();
-  return { url: url.replace(/\/$/, ""), serviceKey };
-}
-
-function getStorageClient() {
-  const { url, serviceKey } = getStorageConfig();
-  if (!url || !serviceKey) return null;
-  // Use a plain client for storage ops so storage can be decoupled from the DB project.
-  return createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
 async function getGeminiKey(tenantId: string): Promise<string> {
   const env = process.env.GEMINI_API_KEY?.trim();
   if (env) return env;
@@ -78,7 +60,7 @@ async function getGeminiKey(tenantId: string): Promise<string> {
 }
 
 async function downloadImage(url: string): Promise<InlineImage> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`Image download failed (HTTP ${res.status})`);
   const buf = Buffer.from(await res.arrayBuffer());
   const mime =
@@ -157,7 +139,7 @@ async function genImage(
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90_000),
+    signal: AbortSignal.timeout(45_000),
   });
   if (!res.ok) {
     if (model !== FALLBACK_MODEL) {
@@ -179,28 +161,6 @@ async function genImage(
   throw new Error("No image in Gemini response");
 }
 
-async function assertPublicObject(url: string): Promise<void> {
-  const res = await fetch(url, {
-    method: "HEAD",
-    cache: "no-store",
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) {
-    // Some storage setups don't like HEAD; try a ranged GET.
-    const get = await fetch(url, {
-      method: "GET",
-      headers: { Range: "bytes=0-0" },
-      cache: "no-store",
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!get.ok) {
-      throw new Error(
-        `Thumbnail uploaded but public URL is not reachable (HTTP ${get.status}). Check that the 'previews' bucket exists and is public in the storage project.`
-      );
-    }
-  }
-}
-
 /**
  * Generate a Gemini thumbnail for a deal and repoint its hero_image at the
  * new public storage URL (namespaced under the tenant). Returns the updated
@@ -210,8 +170,18 @@ export async function generateAiThumbnail(
   tenantId: string,
   deal: Deal
 ): Promise<{ hero_image: string }> {
-  const key = await getGeminiKey(tenantId);
-  const auth = await getYoutubeAuth(tenantId);
+  // Every failure is tagged with its stage and surfaced in the API response.
+  const at = async <T>(stage: string, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(`[${stage}] ${msg}`);
+    }
+  };
+
+  const key = await at("api-key", () => getGeminiKey(tenantId));
+  const auth = await at("youtube-auth", () => getYoutubeAuth(tenantId));
   const avatarUrl = auth?.channel_avatar?.trim() || DEFAULT_AVATAR_URL;
 
   const title = shortName(deal.title);
@@ -219,42 +189,45 @@ export async function generateAiThumbnail(
 
   const images: InlineImage[] = [];
   if (deal.hero_image?.trim()) {
-    images.push(await downloadImage(deal.hero_image.trim()));
+    images.push(
+      await at("download-product-image", () => downloadImage(deal.hero_image!.trim()))
+    );
   }
-  images.push(await downloadImage(avatarUrl));
+  images.push(await at("download-avatar", () => downloadImage(avatarUrl)));
 
   const expression = GIG_EXPRESSIONS[hashStr(deal.slug) % GIG_EXPRESSIONS.length];
-  const data = await genImage(buildPrompt(title, price, expression), images, key);
+  const data = await at("gemini-image", () =>
+    genImage(buildPrompt(title, price, expression), images, key)
+  );
 
   const sb = await createSupabaseServerClient();
-  if (!sb) throw new Error("Supabase is not configured");
+  if (!sb) throw new Error("[database] Supabase is not configured");
 
   const storage = getStorageClient();
-  if (!storage) throw new Error("Supabase storage is not configured");
-
-  const { url: storageBase } = getStorageConfig();
-  if (!storageBase) throw new Error("Supabase storage URL is not configured");
+  if (!storage) throw new Error("[storage] Supabase storage is not configured");
 
   // Canonical path: namespaced by tenant for multi-tenant safety.
   const path = `deals/${tenantId}/${deal.slug}.png`;
-  const { error } = await storage.storage
-    .from("previews")
-    .upload(path, data, { contentType: "image/png", upsert: true });
-  if (error) {
-    throw new Error(`Storage upload failed: ${error.message}`);
-  }
+  await at("storage-upload", async () => {
+    const { error } = await storage.storage
+      .from(STORAGE_BUCKET)
+      .upload(path, data, { contentType: "image/png", upsert: true });
+    if (error) throw new Error(error.message);
+  });
 
-  const heroImage = `${storageBase}/storage/v1/object/public/previews/${path}`;
+  const heroImage = publicObjectUrl(path);
 
   // Confirm the object is publicly reachable before persisting the URL.
-  await assertPublicObject(heroImage);
+  await at("public-url-check", () => assertPublicObject(heroImage));
 
-  const { error: upErr } = await sb
-    .from("products")
-    .update({ hero_image: heroImage })
-    .eq("tenant_id", tenantId)
-    .eq("id", deal.id);
-  if (upErr) throw new Error(`Failed to update deal: ${upErr.message}`);
+  await at("database-update", async () => {
+    const { error } = await sb
+      .from("products")
+      .update({ hero_image: heroImage })
+      .eq("tenant_id", tenantId)
+      .eq("id", deal.id);
+    if (error) throw new Error(error.message);
+  });
 
   return { hero_image: heroImage };
 }

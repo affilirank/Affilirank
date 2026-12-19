@@ -12,9 +12,12 @@ async function api<T>(
   path: string,
   options?: RequestInit
 ): Promise<T> {
+  const isForm = options?.body instanceof FormData;
   const res = await fetch(path, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) },
+    headers: isForm
+      ? { ...(options?.headers ?? {}) }
+      : { "Content-Type": "application/json", ...(options?.headers ?? {}) },
   });
   if (res.status === 401) {
     window.location.href = "/admin/login";
@@ -45,10 +48,25 @@ export const adminApi = {
     api<{ ok: boolean }>(`/api/products/${id}`, { method: "DELETE" }),
   listBlogs: () => api<BlogPost[]>("/api/blogs"),
   generateThumbnail: (dealId: string) =>
-    api<{ hero_image: string }>("/api/admin/thumbnail", {
+    api<{ hero_image: string }>(
+      "/api/admin/thumbnail",
+      {
+        method: "POST",
+        body: JSON.stringify({ dealId }),
+        signal: AbortSignal.timeout(70_000),
+      }
+    ),
+  uploadHeroImage: (file: File, slug: string, dealId?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("slug", slug);
+    if (dealId) form.append("dealId", dealId);
+    return api<{ hero_image: string }>("/api/admin/hero-image", {
       method: "POST",
-      body: JSON.stringify({ dealId }),
-    }),
+      body: form,
+      signal: AbortSignal.timeout(70_000),
+    });
+  },
   regenerateBlog: (dealId: string) =>
     api<BlogPost>("/api/blogs", {
       method: "POST",

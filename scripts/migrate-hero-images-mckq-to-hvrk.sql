@@ -94,10 +94,19 @@ set hero_image = 'https://hvrkdbmsfwrhnabefcmw.supabase.co/storage/v1/object/pub
 where slug = 'viralreelai-bundle'
   and hero_image like '%mckqmyekgnpzhjdcqqxg.supabase.co%';
 
--- MISSING FILES (no hvrk object as of 2026-12-18; do NOT point at another deal's image):
---   personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount
---   agentic-agency-bundle-complete-local-marketing-system
--- After generation/storage is fixed, regenerate these two from Admin.
+-- No object exists for these two on hvrk. Point them at the permanent local
+-- assets committed in public/deal-thumbnails/ (NOT at another deal's image).
+update products
+set hero_image = '/deal-thumbnails/personaible-everything-bundle.png',
+    updated_at = now()
+where slug = 'personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount'
+  and hero_image like '%mckqmyekgnpzhjdcqqxg.supabase.co%';
+
+update products
+set hero_image = '/deal-thumbnails/agentic-agency-bundle.png',
+    updated_at = now()
+where slug = 'agentic-agency-bundle-complete-local-marketing-system'
+  and hero_image like '%mckqmyekgnpzhjdcqqxg.supabase.co%';
 
 -- Show any remaining mckq rows (should only be the 2 missing-file deals, or none).
 select id, tenant_id, slug, hero_image

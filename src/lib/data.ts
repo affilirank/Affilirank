@@ -48,11 +48,14 @@ const KNOWN_HVRK_THUMBNAILS: Record<string, string> = {
   "viralreelai-bundle": "viralreelai-bundle.png",
 };
 
-// Known-missing thumbnail objects (no file on hvrk as of 2026-12-18).
-const KNOWN_MISSING_HVRK_THUMBNAILS = new Set([
-  "agentic-agency-bundle-complete-local-marketing-system",
-  "personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount",
-]);
+// Thumbnails with no object on hvrk are served from permanent local assets
+// committed in public/deal-thumbnails/ until uploaded to storage from admin.
+const KNOWN_LOCAL_THUMBNAILS: Record<string, string> = {
+  "agentic-agency-bundle-complete-local-marketing-system":
+    "/deal-thumbnails/agentic-agency-bundle.png",
+  "personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount":
+    "/deal-thumbnails/personaible-everything-bundle.png",
+};
 
 function storagePublicBase(): string {
   return (
@@ -66,6 +69,20 @@ function storagePublicBase(): string {
 
 function normalizePublicStorageUrl(url: string | null | undefined, slug?: string): string | null {
   if (!url) return url ?? null;
+
+  // Known broken mckq host: map to verified hvrk file by slug when available,
+  // or to the permanent local asset for deals with no storage object.
+  if (url.includes(BROKEN_STORAGE_HOST)) {
+    if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
+      return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
+    }
+    if (slug && KNOWN_LOCAL_THUMBNAILS[slug]) {
+      return KNOWN_LOCAL_THUMBNAILS[slug];
+    }
+    // Unknown slug — best-effort host swap.
+    return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);
+  }
+
   const configuredBase = (
     process.env.SUPABASE_STORAGE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL ||
@@ -81,19 +98,6 @@ function normalizePublicStorageUrl(url: string | null | undefined, slug?: string
     } catch {
       // fall through
     }
-  }
-
-  // Known broken mckq host: map to verified hvrk file by slug when available.
-  if (url.includes(BROKEN_STORAGE_HOST)) {
-    if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
-      return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
-    }
-    // Known-missing file: return null so UI falls back to logo instead of a broken image.
-    if (slug && KNOWN_MISSING_HVRK_THUMBNAILS.has(slug)) {
-      return null;
-    }
-    // Unknown slug — best-effort host swap.
-    return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);
   }
   return url;
 }
@@ -403,7 +407,9 @@ export async function syncBlogForDeal(
   const sb = await createSupabaseServerClient();
   if (!sb) return mockUpsertBlogPost(post);
 
-  // Let Postgres own the id — the upsert is keyed on the unique deal_id.
+  // Let Postgres own the id — upsert is keyed on the composite unique index
+  // (tenant_id, deal_id) created in migration 0009. A bare `deal_id` conflict
+  // target fails with "no unique constraint" after multi-tenant migration.
   const row = {
     deal_id: post.deal_id,
     tenant_id: tenantId,
@@ -422,7 +428,7 @@ export async function syncBlogForDeal(
   };
   const { data, error } = await sb
     .from("blog_posts")
-    .upsert(row, { onConflict: "deal_id" })
+    .upsert(row, { onConflict: "tenant_id,deal_id" })
     .select("*")
     .single();
 

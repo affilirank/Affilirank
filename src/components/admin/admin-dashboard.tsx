@@ -47,6 +47,7 @@ export function AdminDashboard({
   const [editing, setEditing] = useState<{ id: string; draft: DealDraft } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [thumbnailError, setThumbnailError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const [list, blogs] = await Promise.all([
@@ -63,17 +64,20 @@ export function AdminDashboard({
   }, []);
 
   const generateThumbnail = useCallback(
-    async (dealId: string) => {
+    async (dealId: string): Promise<string | null> => {
+      setThumbnailError(null);
       try {
         await adminApi.generateThumbnail(dealId);
         notify("AI thumbnail generated");
         await refresh();
+        return null;
       } catch (e) {
-        notify(
-          e instanceof Error
-            ? `Thumbnail failed: ${e.message}`
-            : "Thumbnail generation failed"
-        );
+        const msg =
+          e instanceof Error ? e.message : "Thumbnail generation failed";
+        const full = `Thumbnail failed: ${msg}`;
+        setThumbnailError(full);
+        notify(full);
+        return full;
       }
     },
     [notify, refresh]
@@ -281,7 +285,11 @@ export function AdminDashboard({
             onTogglePublish={handleTogglePublish}
             onEdit={(deal) => setEditing({ id: deal.id, draft: dealToDraft(deal) })}
             onDelete={handleDelete}
-            onGenerateThumbnail={(deal) => generateThumbnail(deal.id)}
+            onGenerateThumbnail={async (deal) => {
+              await generateThumbnail(deal.id);
+            }}
+            thumbnailError={thumbnailError}
+            onDismissThumbnailError={() => setThumbnailError(null)}
           />
         )}
 

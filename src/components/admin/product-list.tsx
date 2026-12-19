@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  X,
   Pencil,
   Rocket,
   Pause,
@@ -30,12 +31,16 @@ export function ProductList({
   onEdit,
   onDelete,
   onGenerateThumbnail,
+  thumbnailError,
+  onDismissThumbnailError,
 }: {
   deals: Deal[];
   onTogglePublish: (deal: Deal) => void;
   onEdit: (deal: Deal) => void;
   onDelete: (id: string) => void;
   onGenerateThumbnail: (deal: Deal) => void | Promise<void>;
+  thumbnailError?: string | null;
+  onDismissThumbnailError?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [onlyLive, setOnlyLive] = useState(false);
@@ -90,6 +95,21 @@ export function ProductList({
         <div className="flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 break-words">{blogError}</span>
+        </div>
+      )}
+      {thumbnailError && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">{thumbnailError}</span>
+          {onDismissThumbnailError && (
+            <button
+              onClick={onDismissThumbnailError}
+              className="shrink-0 text-amber-200/70 hover:text-amber-100"
+              aria-label="Dismiss thumbnail error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
 
