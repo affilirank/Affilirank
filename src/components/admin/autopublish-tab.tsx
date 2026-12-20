@@ -14,6 +14,8 @@ import {
   Video,
   Download,
   Link2,
+  Terminal,
+  ShieldCheck,
 } from "lucide-react";
 import type { AutopublishSettings } from "@/lib/youtube";
 import { cn } from "@/lib/utils";
@@ -29,6 +31,16 @@ type DealStatus = {
   youtube_url: string | null;
 };
 
+type AutopublishLog = {
+  ts: string;
+  stage: string;
+  status: "ok" | "error" | "skip";
+  slug?: string;
+  model?: string;
+  videoId?: string;
+  message: string;
+};
+
 type StatusPayload = {
   configured: boolean;
   /** Credentials came from Vercel env vars (host-managed), not the dashboard. */
@@ -40,7 +52,18 @@ type StatusPayload = {
   connected: boolean;
   channel: { id: string; title: string; avatar: string | null } | null;
   connected_at: string | null;
-  settings: AutopublishSettings;
+  settings: AutopublishSettings & { gemini_api_key_set?: boolean };
+  oauth: {
+    valid: boolean;
+    connected: boolean;
+    configured: boolean;
+    channel?: { id: string; title: string; avatar: string | null };
+    expires_at?: number;
+    error?: string;
+  };
+  cron: { schedule: string; timezone: string; enabled: boolean; last_run: string | null };
+  logs: AutopublishLog[];
+  published: Record<string, { videoId: string; url: string; at: string }>;
   deals: DealStatus[];
 };
 
@@ -57,9 +80,6 @@ export function AutopublishTab() {
   const [googleClientSecret, setGoogleClientSecret] = useState("");
 
   useEffect(() => {
-    if (status && status.settings.gemini_api_key !== geminiKey) {
-      setGeminiKey(status.settings.gemini_api_key ?? "");
-    }
     if (status && status.google_auth?.client_id !== googleClientId) {
       setGoogleClientId(status.google_auth?.client_id ?? "");
     }
@@ -138,6 +158,7 @@ export function AutopublishTab() {
 
   const saveGeminiKey = useCallback(async () => {
     await saveSettings({ gemini_api_key: geminiKey.trim() });
+    setGeminiKey("");
   }, [saveSettings, geminiKey]);
 
   const saveGoogleCreds = useCallback(async () => {
@@ -535,7 +556,7 @@ export function AutopublishTab() {
           />
           <button
             onClick={saveGeminiKey}
-            disabled={busy === "settings" || geminiKey.trim() === (status.settings.gemini_api_key ?? "")}
+            disabled={busy === "settings" || !geminiKey.trim()}
             className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 px-5 py-2.5 text-sm font-bold text-white shadow-lg transition hover:opacity-90 disabled:opacity-40"
           >
             {busy === "settings" ? (
@@ -543,9 +564,9 @@ export function AutopublishTab() {
             ) : (
               <CheckCircle2 className="h-4 w-4" />
             )}
-            {status.settings.gemini_api_key ? "Update key" : "Save key"}
+            {status.settings.gemini_api_key_set ? "Update key" : "Save key"}
           </button>
-          {status.settings.gemini_api_key && (
+          {status.settings.gemini_api_key_set && (
             <span className="flex items-center gap-1.5 rounded-full bg-emerald-400/10 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300 ring-1 ring-emerald-400/30">
               <CheckCircle2 className="h-3.5 w-3.5" /> Key saved
             </span>
@@ -564,6 +585,96 @@ export function AutopublishTab() {
           (no credit card). The worker picks this up automatically on its
           next run.
         </p>
+      </section>
+
+      {/* Backend / cron / stage logs */}
+      <section className="glass rounded-3xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+            <Terminal className="h-5 w-5" /> Backend &amp; logs
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={cn(
+                "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold uppercase tracking-wider ring-1",
+                status.oauth.valid
+                  ? "bg-emerald-400/10 text-emerald-300 ring-emerald-400/30"
+                  : "bg-rose-400/10 text-rose-300 ring-rose-400/30"
+              )}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              OAuth {status.oauth.valid ? "valid" : "invalid"}
+            </span>
+            <span className="rounded-full bg-white/5 px-3 py-1.5 text-xs font-semibold text-white/60 ring-1 ring-white/10">
+              Cron {status.cron.schedule} {status.cron.timezone}
+            </span>
+          </div>
+        </div>
+
+        {!status.oauth.valid && (
+          <p className="mt-3 rounded-xl border border-rose-400/25 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">
+            {status.oauth.error ??
+              (status.oauth.connected
+                ? "Channel is connected but token validation failed."
+                : "No YouTube channel connected.")}
+          </p>
+        )}
+
+        <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <p className="text-xs uppercase tracking-wider text-white/40">Channel</p>
+            <p className="mt-1 font-semibold text-white">
+              {status.oauth.channel?.title ?? status.channel?.title ?? "—"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <p className="text-xs uppercase tracking-wider text-white/40">Last cron tick</p>
+            <p className="mt-1 font-semibold text-white">
+              {status.cron.last_run
+                ? new Date(status.cron.last_run).toLocaleString()
+                : "Never"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <p className="text-xs uppercase tracking-wider text-white/40">Published registry</p>
+            <p className="mt-1 font-semibold text-white">
+              {Object.keys(status.published ?? {}).length} video(s)
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-white/50">
+            Recent stage logs
+          </p>
+          <div className="max-h-64 space-y-1.5 overflow-y-auto rounded-xl border border-white/10 bg-black/30 p-3 font-mono text-[11px]">
+            {(status.logs ?? []).length === 0 && (
+              <p className="text-white/35">No worker activity yet.</p>
+            )}
+            {[...(status.logs ?? [])]
+              .reverse()
+              .slice(0, 40)
+              .map((log, i) => (
+                <div
+                  key={`${log.ts}-${i}`}
+                  className={cn(
+                    "break-words",
+                    log.status === "error"
+                      ? "text-rose-300"
+                      : log.status === "skip"
+                        ? "text-amber-300/80"
+                        : "text-emerald-300/80"
+                  )}
+                >
+                  <span className="text-white/35">{log.ts}</span> [{log.stage}/
+                  {log.status}]
+                  {log.slug ? ` ${log.slug}` : ""}
+                  {log.model ? ` model=${log.model}` : ""}
+                  {log.videoId ? ` video=${log.videoId}` : ""} — {log.message}
+                </div>
+              ))}
+          </div>
+        </div>
       </section>
 
       {/* Deals queue */}
@@ -626,6 +737,11 @@ export function AutopublishTab() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
+                  {st === "processing" && (
+                    <span className="flex items-center gap-1.5 rounded-full bg-cyan-400/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-400/30">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Rendering
+                    </span>
+                  )}
                   {st === "pending" && (
                     <span className="flex items-center gap-1.5 rounded-full bg-amber-400/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-400/30">
                       <Clock className="h-3.5 w-3.5" /> Queued
@@ -647,7 +763,7 @@ export function AutopublishTab() {
                       <AlertTriangle className="h-3.5 w-3.5" /> Failed
                     </span>
                   )}
-                  {(!st || st === "failed") && status.connected && (
+                  {(!st || st === "failed") && st !== "processing" && status.connected && (
                     <button
                       onClick={() => enqueue(deal.id)}
                       disabled={busy === `deal:${deal.id}`}
@@ -659,15 +775,6 @@ export function AutopublishTab() {
                         <Play className="h-3.5 w-3.5" />
                       )}
                       Queue
-                    </button>
-                  )}
-                  {st === "posted" && status.connected && (
-                    <button
-                      onClick={() => enqueue(deal.id)}
-                      disabled={busy === `deal:${deal.id}`}
-                      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-white/70 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
-                    >
-                      <Play className="h-3.5 w-3.5" /> Re-post
                     </button>
                   )}
                   {(st === "posted" || deal.hero_image) && (

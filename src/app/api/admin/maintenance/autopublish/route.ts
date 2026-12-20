@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentTenant } from "@/lib/tenant";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
+import { saveSourceImageFromUrl } from "@/lib/source-image";
 import {
   fetchChannelInfo,
   getAutopublishSettings,
@@ -101,6 +102,20 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   if (!authed(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const body = await req.json().catch(() => ({}));
+  if (body?.action === "storeSource") {
+    const slug = String(body?.slug ?? "").trim();
+    const url = String(body?.sourceUrl ?? "").trim();
+    const tenant = await getCurrentTenant();
+    try {
+      const info = await saveSourceImageFromUrl(tenant.id, slug, url);
+      return NextResponse.json({ ok: true, slug, url: info.url, path: info.path });
+    } catch (e) {
+      return NextResponse.json(
+        { error: e instanceof Error ? e.message : String(e) },
+        { status: 500 }
+      );
+    }
+  }
   if (body?.action === "exportServiceKey") {
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
     if (!key) return NextResponse.json({ error: "No service key" }, { status: 500 });

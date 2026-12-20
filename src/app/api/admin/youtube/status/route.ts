@@ -6,6 +6,7 @@ import {
   getGoogleAuth,
   getYoutubeAuth,
   googleOAuthConfigured,
+  validateYoutubeOAuth,
 } from "@/lib/youtube";
 import { getAllDeals } from "@/lib/data";
 
@@ -28,6 +29,9 @@ export async function GET() {
     getGoogleAuth(tenant.id),
     googleOAuthConfigured(tenant.id),
   ]);
+
+  const oauth = await validateYoutubeOAuth(tenant.id);
+  const { gemini_api_key: _key, ...safeSettings } = settings;
 
   const dealsStatus = deals.map((d) => ({
     id: d.id,
@@ -57,7 +61,16 @@ export async function GET() {
       ? { id: auth.channel_id, title: auth.channel_title, avatar: auth.channel_avatar ?? null }
       : null,
     connected_at: auth?.connected_at ?? null,
-    settings,
+    settings: { ...safeSettings, gemini_api_key_set: Boolean(settings.gemini_api_key) },
+    oauth,
+    cron: {
+      schedule: "0 * * * *",
+      timezone: "UTC",
+      enabled: settings.enabled,
+      last_run: settings.last_cron_at ?? null,
+    },
+    logs: settings.logs ?? [],
+    published: settings.published ?? {},
     deals: dealsStatus,
   });
 }

@@ -21,6 +21,37 @@ export interface YoutubeAuth {
   connected_at: string;
 }
 
+export type AutopublishStage =
+  | "cron"
+  | "queue"
+  | "oauth"
+  | "render"
+  | "thumbnail"
+  | "upload"
+  | "status";
+
+export interface AutopublishLogEntry {
+  ts: string;
+  stage: AutopublishStage;
+  status: "ok" | "error" | "skip";
+  slug?: string;
+  model?: string;
+  videoId?: string;
+  message: string;
+}
+
+export interface AutopublishRecord {
+  videoId: string;
+  url: string;
+  at: string;
+  title?: string;
+}
+
+export interface AutopublishClaim {
+  at: string;
+  token: string;
+}
+
 export interface AutopublishSettings {
   enabled: boolean;
   interval: "hourly" | "daily" | "manual";
@@ -33,6 +64,13 @@ export interface AutopublishSettings {
    * Each white-label customer brings their own key — no shared/central key.
    */
   gemini_api_key?: string;
+  /** Recent stage-tagged worker events (newest last, capped at 100). */
+  logs?: AutopublishLogEntry[];
+  /** YouTube videos this tenant has already published, keyed by deal slug. */
+  published?: Record<string, AutopublishRecord>;
+  /** Short-lived worker claims so two workers never render the same deal. */
+  claims?: Record<string, AutopublishClaim>;
+  last_cron_at?: string | null;
 }
 
 export const DEFAULT_AUTOPUBLISH: AutopublishSettings = {
@@ -40,6 +78,10 @@ export const DEFAULT_AUTOPUBLISH: AutopublishSettings = {
   interval: "hourly",
   format: "short",
   profile_in_thumbnails: true,
+  logs: [],
+  published: {},
+  claims: {},
+  last_cron_at: null,
 };
 
 /**
@@ -291,4 +333,124 @@ export async function getValidAccessToken(tenantId: string): Promise<{
     await setYoutubeAuth(tenantId, auth);
   }
   return { auth, accessToken: auth.access_token };
+}
+
+/* ---------------------------------------------------------------------------
+ * Autopublish observability + retry-safe idempotency
+ * ------------------------------------------------------------------------- */
+
+const LOG_LIMIT = 100;
+
+function mergeSettings(
+  current: AutopublishSettings,
+  patch: Partial<AutopublishSettings>
+): AutopublishSettings {
+  return {
+    ...DEFAULT_AUTOPUBLISH,
+    ...current,
+    ...patch,
+    logs: patch.logs ?? current.logs ?? [],
+    published: patch.published ?? current.published ?? {},
+    claims: patch.claims ?? current.claims ?? {},
+  };
+}
+
+async function patchSettings(
+  tenantId: string,
+  patch: Partial<AutopublishSettings>
+): Promise<AutopublishSettings> {
+  const current = await getAutopublishSettings(tenantId);
+  const merged = mergeSettings(current, patch);
+  const sb = await createSupabaseServerClient();
+  if (sb) {
+    await sb
+      .from("settings")
+      .upsert({ tenant_id: tenantId, autopublish: merged }, { onConflict: "tenant_id" });
+  }
+  return merged;
+}
+
+export async function appendAutopublishLog(
+  tenantId: string,
+  entry: Omit<AutopublishLogEntry, "ts"> & { ts?: string }
+): Promise<void> {
+  const current = await getAutopublishSettings(tenantId);
+  const logs = [
+    ...(current.logs ?? []),
+    { ...entry, ts: entry.ts ?? new Date().toISOString() },
+  ].slice(-LOG_LIMIT);
+  await patchSettings(tenantId, { logs });
+}
+
+/** Claim a slug for at most 15 minutes. Returns false if another worker owns it. */
+export async function claimAutopublishDeal(
+  tenantId: string,
+  slug: string,
+  token: string
+): Promise<boolean> {
+  const current = await getAutopublishSettings(tenantId);
+  const claims = { ...(current.claims ?? {}) };
+  const existing = claims[slug];
+  if (existing && Date.now() - new Date(existing.at).getTime() < 15 * 60_000) {
+    return false;
+  }
+  claims[slug] = { at: new Date().toISOString(), token };
+  await patchSettings(tenantId, { claims });
+  return true;
+}
+
+export async function releaseAutopublishClaim(
+  tenantId: string,
+  slug: string
+): Promise<void> {
+  const current = await getAutopublishSettings(tenantId);
+  const claims = { ...(current.claims ?? {}) };
+  delete claims[slug];
+  await patchSettings(tenantId, { claims });
+}
+
+export async function markAutopublishPublished(
+  tenantId: string,
+  slug: string,
+  record: AutopublishRecord
+): Promise<void> {
+  const current = await getAutopublishSettings(tenantId);
+  await patchSettings(tenantId, {
+    published: { ...(current.published ?? {}), [slug]: record },
+  });
+}
+
+export async function validateYoutubeOAuth(tenantId: string): Promise<{
+  valid: boolean;
+  connected: boolean;
+  configured: boolean;
+  channel?: { id: string; title: string; avatar: string | null };
+  expires_at?: number;
+  error?: string;
+}> {
+  const configured = (await getGoogleAuth(tenantId)) !== null;
+  let auth: YoutubeAuth | null = null;
+  try {
+    const result = await getValidAccessToken(tenantId);
+    auth = result.auth;
+    const channel = await fetchChannelInfo(result.accessToken);
+    return {
+      valid: true,
+      connected: true,
+      configured,
+      channel: {
+        id: channel.channel_id,
+        title: channel.channel_title,
+        avatar: channel.channel_avatar,
+      },
+      expires_at: auth.expires_at,
+    };
+  } catch (e) {
+    return {
+      valid: false,
+      connected: Boolean(auth),
+      configured,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
 }

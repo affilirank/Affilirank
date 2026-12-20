@@ -679,6 +679,11 @@ def get_valid_token(auth):
 
 
 def set_deal_status(deal_id, status, video_id=None, url=None):
+    if status == "failed":
+        current = (rest(f"/products?select=auto_post_status,youtube_video_id&id=eq.{urllib.parse.quote(deal_id)}&limit=1") or [{}])[0]
+        if current.get("youtube_video_id") or current.get("auto_post_status") == "posted":
+            print("  skip failed status: deal already has a video")
+            return
     patch = {"auto_post_status": status}
     if video_id:
         patch["youtube_video_id"] = video_id
@@ -737,20 +742,119 @@ def propagate_thumbnail(deal, thumb_path):
         print(f"  [warn] thumb propagation failed: {e}")
 
 
+def storage_base():
+    return os.environ.get("SUPABASE_STORAGE_URL", "https://hvrkdbmsfwrhnabefcmw.supabase.co").rstrip("/")
+
+
+def autopublish_state():
+    rows = rest(settings_query()) or []
+    return (rows[0] or {}) if rows else {}
+
+
+def stage_log(stage, status, slug="", message="", **extra):
+    """Append a stage-tagged event to settings.autopublish.logs (no secrets)."""
+    entry = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "stage": stage,
+        "status": status,
+        "slug": slug,
+        "message": str(message)[:500],
+    }
+    entry.update({k: v for k, v in extra.items() if v is not None})
+    print(f"  [{stage}/{status}] {slug}: {entry['message']}")
+    try:
+        state = autopublish_state()
+        settings = state.get("autopublish") or {}
+        logs = list(settings.get("logs") or []) + [entry]
+        settings["logs"] = logs[-100:]
+        rest(settings_scope(), "PATCH", {"autopublish": settings})
+    except Exception as e:
+        print(f"  [warn] could not persist stage log: {e}")
+
+
+def claim_deal(slug):
+    """Short-lived claim so two workers never render the same deal."""
+    state = autopublish_state()
+    settings = state.get("autopublish") or {}
+    claims = dict(settings.get("claims") or {})
+    existing = claims.get(slug)
+    if existing:
+        try:
+            age = time.time() - time.mktime(time.strptime(existing["at"], "%Y-%m-%dT%H:%M:%SZ"))
+        except Exception:
+            age = 0
+        if age < 15 * 60:
+            stage_log("queue", "skip", slug, f"Already claimed {int(age)}s ago")
+            return False
+    claims[slug] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "token": str(os.getpid())}
+    settings["claims"] = claims
+    rest(settings_scope(), "PATCH", {"autopublish": settings})
+    return True
+
+
+def release_claim(slug):
+    try:
+        state = autopublish_state()
+        settings = state.get("autopublish") or {}
+        claims = dict(settings.get("claims") or {})
+        claims.pop(slug, None)
+        settings["claims"] = claims
+        rest(settings_scope(), "PATCH", {"autopublish": settings})
+    except Exception:
+        pass
+
+
+def already_published(slug):
+    state = autopublish_state()
+    return bool((state.get("autopublish") or {}).get("published", {}).get(slug))
+
+
+def mark_published(slug, video_id, url, title=""):
+    state = autopublish_state()
+    settings = state.get("autopublish") or {}
+    published = dict(settings.get("published") or {})
+    published[slug] = {
+        "videoId": video_id,
+        "url": url,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "title": title,
+    }
+    settings["published"] = published
+    rest(settings_scope(), "PATCH", {"autopublish": settings})
+
+
+def source_image_url(slug):
+    """Canonical source screenshot pointer written by the admin thumbnail flow."""
+    url = f"{storage_base()}/storage/v1/object/public/previews/sources/{TENANT_ID}/{slug}.url"
+    try:
+        req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            value = r.read().decode().strip()
+        return value if value.startswith("https://") else None
+    except Exception:
+        return None
+
+
+def download_source_image(slug, out_dir):
+    url = source_image_url(slug)
+    if not url:
+        return None
+    dest = out_dir / "source.png"
+    return dest if download_image(url, dest, min_bytes=1500) else None
+
+
 def fetch_pending():
     q = "/products?select=*&auto_post_status=eq.pending&limit=5"
     if TENANT_ID:
         q += f"&tenant_id=eq.{urllib.parse.quote(TENANT_ID)}"
+    # Never pick up a deal that already has a video — retry safety.
+    q += "&youtube_video_id=is.null"
     rows = rest(q)
     return rows or []
 
 
 def make_ai_thumbnail(deal, out_dir):
-    """AI thumbnail via the purchaser's own Gemini key (from Supabase settings).
-
-    Falls back to the ffmpeg design engine by returning None if no key is set
-    or the API call fails — the caller keeps its existing thumbnail.
-    """
+    """AI thumbnail from the canonical source screenshot (never hero_image)."""
     try:
         path = Path(__file__).resolve().parent / "make-ai-thumbnails.py"
         spec = importlib.util.spec_from_file_location("make_ai_thumbnails", path)
@@ -758,52 +862,84 @@ def make_ai_thumbnail(deal, out_dir):
         sys.modules["make_ai_thumbnails"] = mod
         spec.loader.exec_module(mod)
         if not getattr(mod, "KEY", ""):
-            print("  no Gemini key — using design-engine thumbnail")
-            return None
+            stage_log("thumbnail", "skip", deal["slug"], "No Gemini key — design engine")
+            return None, "ffmpeg-design-engine"
         av = mod.WORK / "avatar.png"
         if not av.exists():
             download_image(mod.AVATAR_URL, av, min_bytes=2000)
+        source = download_source_image(deal["slug"], out_dir)
+        frame = mod.FRAMES / f"{deal['slug']}.jpg"
+        thumb_image = source if source else (frame if frame.exists() else None)
+        if not thumb_image:
+            stage_log("thumbnail", "skip", deal["slug"], "No source screenshot — design engine")
+            return None, "ffmpeg-design-engine"
         out = out_dir / "thumb.png"
-        # Always feed the real product-UI frame (from the webinar demo) as the
-        # hero card so AI regeneration never consumes a previous AI thumbnail
-        # stored in hero_image.
-        frame = mod.FRAMES / f"{deal.get('slug') or deal['id']}.jpg"
-        thumb_image = frame if frame.exists() else None
-        mod.make_one(deal, av, deal.get("slug") or deal["id"],
-                     thumb_image=thumb_image, out=out)
-        print(f"  thumb: {out} (ai)")
-        return out
+        mod.make_one(deal, av, deal["slug"], thumb_image=thumb_image, out=out)
+        model = getattr(mod, "MODEL", "gemini-3.1-flash-image")
+        stage_log("thumbnail", "ok", deal["slug"], f"AI thumbnail via {model}", model=model)
+        return out, model
     except Exception as e:
-        print(f"  [warn] AI thumbnail failed: {e} — using design engine")
-        return None
+        stage_log("thumbnail", "error", deal["slug"], f"AI thumbnail failed: {e}")
+        return None, "ffmpeg-design-engine"
 
 
 def process_deal(deal, format_, face_url=None, face_enabled=True):
+    slug = deal.get("slug") or deal["id"]
     name = short_name(deal["title"])
     print(f"▶ {name}")
-    out_dir = WORK / (deal["slug"] or deal["id"])
+    if deal.get("youtube_video_id") and os.environ.get("FORCE") != "1":
+        stage_log("queue", "skip", slug, "Already has a video — no re-upload")
+        return None
+    if already_published(slug) and os.environ.get("FORCE") != "1":
+        stage_log("queue", "skip", slug, "Already in published registry — no re-upload")
+        return None
+    if not claim_deal(slug):
+        return None
+    set_deal_status(deal["id"], "processing")
+    out_dir = WORK / slug
     shutil.rmtree(out_dir, ignore_errors=True)
+    try:
+        stage_log("render", "ok", slug, f"Rendering {format_} video")
+        demo = (DEMO_ASSETS.get(slug) or {}).get("demo_images") or []
+        video = make_video(deal, out_dir, format_, demo_images=demo)
+        thumb, model = make_ai_thumbnail(deal, out_dir)
+        thumb = thumb or make_thumbnail(deal, out_dir, None, format_=format_)
+        print(f"  video: {video.stat().st_size/1e6:.1f} MB")
 
-    demo = (DEMO_ASSETS.get(deal.get("slug") or "") or {}).get("demo_images") or []
-    video = make_video(deal, out_dir, format_, demo_images=demo)
-    thumb = make_ai_thumbnail(deal, out_dir) or make_thumbnail(deal, out_dir, None, format_=format_)
-    print(f"  video: {video} ({video.stat().st_size/1e6:.1f} MB)")
+        # Single pass: generated thumbnail goes to the deal stream, blog and OG.
+        try:
+            propagate_thumbnail(deal, thumb)
+        except Exception as e:
+            stage_log("thumbnail", "error", slug, f"Thumbnail propagation failed: {e}")
 
-    # Single pass: the generated thumbnail goes to the deal stream, blog and
-    # Facebook OG image — no separate sync scripts needed for new deals.
-    propagate_thumbnail(deal, thumb)
+        stage_log("oauth", "ok", slug, "Refreshing/validating YouTube token")
+        auth = get_youtube_auth()
+        token = get_valid_token(auth)
 
-    auth = get_youtube_auth()
-    token = get_valid_token(auth)
+        title = f"{name} — Lifetime Deal Review ({time.strftime('%Y')})"
+        description = build_description(deal)
+        stage_log("upload", "ok", slug, "Starting resumable YouTube upload", model=model)
+        vid, url = upload_video(token, title, description, video, thumb, privacy="public")
+        if not vid:
+            raise RuntimeError("upload returned no video id")
+        stage_log("upload", "ok", slug, f"Uploaded {url}", model=model, videoId=vid)
 
-    title = f"{name} — Lifetime Deal Review ({time.strftime('%Y')})"
-    description = build_description(deal)
-    vid, url = upload_video(token, title, description, video, thumb, privacy="public")
-    print(f"  uploaded: {url}")
-    set_thumbnail(token, vid, thumb)
-    set_deal_status(deal["id"], "posted", vid, url)
-    shutil.rmtree(out_dir, ignore_errors=True)
-    return url
+        # Persist success BEFORE any best-effort thumbnail call so a thumbnail
+        # error can never trigger a second upload.
+        set_deal_status(deal["id"], "posted", vid, url)
+        mark_published(slug, vid, url, title)
+        stage_log("status", "ok", slug, "Post status + published registry saved", videoId=vid)
+        try:
+            set_thumbnail(token, vid, thumb)
+        except Exception as e:
+            stage_log("thumbnail", "error", slug, f"YouTube thumbnail set failed: {e}", videoId=vid)
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return url
+    except Exception as e:
+        stage_log("status", "error", slug, f"Autopublish failed: {e}")
+        raise
+    finally:
+        release_claim(slug)
 
 
 def main():
@@ -813,24 +949,21 @@ def main():
 
     format_ = "short"
     face_enabled = True
-    try:
-        s = rest(settings_query())
-        autopublish = (s[0] or {}).get("autopublish") or {}
-        format_ = autopublish.get("format", "short")
-        face_enabled = autopublish.get("profile_in_thumbnails", True)
-        gemini_key = (autopublish.get("gemini_api_key") or "").strip()
-        if gemini_key and not os.environ.get("GEMINI_API_KEY"):
-            os.environ["GEMINI_API_KEY"] = gemini_key
-            print(f"  Gemini key loaded from site settings "
-                  f"({gemini_key[:6]}…{gemini_key[-4:]})")
-        if autopublish.get("enabled") is False and os.environ.get("FORCE") != "1":
-            print("Auto-publish is disabled in settings (FORCE=1 overrides).")
-    except Exception as e:
-        print(f"[warn] could not read settings: {e}")
+    state = autopublish_state()
+    autopublish = state.get("autopublish") or {}
+    format_ = autopublish.get("format", "short")
+    face_enabled = autopublish.get("profile_in_thumbnails", True)
+    gemini_key = (autopublish.get("gemini_api_key") or "").strip()
+    if gemini_key and not os.environ.get("GEMINI_API_KEY"):
+        os.environ["GEMINI_API_KEY"] = gemini_key
+        print("  Gemini key loaded from site settings (masked)")
+    if autopublish.get("enabled") is False and os.environ.get("FORCE") != "1":
+        stage_log("cron", "skip", "", "Auto-publish disabled in settings (FORCE=1 overrides)")
+        return
 
     pending = fetch_pending()
     if not pending:
-        print("No pending deals.")
+        stage_log("cron", "ok", "", "No pending deals")
         return
 
     failures = 0
@@ -840,16 +973,19 @@ def main():
         except Exception as e:
             failures += 1
             print(f"  [error] {e}")
-            try:
-                current = (rest(f"/products?select=auto_post_status&id=eq.{urllib.parse.quote(deal['id'])}&limit=1") or [{}])[0]
-                if (current.get("auto_post_status") or "pending") != "pending":
-                    set_deal_status(deal["id"], "failed")
-            except Exception:
-                pass
+            # Never overwrite a successful post or clobber a deal that got a
+            # video id from another worker.
+            if not deal.get("youtube_video_id"):
+                try:
+                    current = (rest(f"/products?select=auto_post_status,youtube_video_id&id=eq.{urllib.parse.quote(deal['id'])}&limit=1") or [{}])[0]
+                    if not current.get("youtube_video_id") and current.get("auto_post_status") != "posted":
+                        set_deal_status(deal["id"], "failed")
+                except Exception:
+                    pass
             if failures >= MAX_FAILURES:
-                print("Too many failures, stopping.")
+                stage_log("cron", "error", "", f"Too many failures ({failures}), stopping")
                 sys.exit(1)
-    print("Done.")
+    stage_log("cron", "ok", "", f"Worker run complete — {len(pending)} deal(s) processed")
 
 
 if __name__ == "__main__":
