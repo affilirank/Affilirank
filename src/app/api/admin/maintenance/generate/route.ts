@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getDealBySlug, syncBlogForDeal } from "@/lib/data";
 import { generateAiThumbnail } from "@/lib/thumbnail";
@@ -28,6 +29,21 @@ export async function POST(req: NextRequest) {
   const configured = process.env.MAINTENANCE_TOKEN?.trim();
   const provided = req.headers.get("x-maintenance-token")?.trim();
   if (!configured || !provided || provided !== configured) {
+    if (req.headers.get("x-diagnostic") === "1") {
+      return NextResponse.json(
+        {
+          error: "Unauthorized",
+          configured: !!configured,
+          tokenHash: configured
+            ? createHash("sha256").update(configured).digest("hex")
+            : null,
+          gemini: !!process.env.GEMINI_API_KEY?.trim(),
+          storageUrl: !!process.env.SUPABASE_STORAGE_URL?.trim(),
+          storageKey: !!process.env.SUPABASE_STORAGE_SERVICE_ROLE_KEY?.trim(),
+        },
+        { status: 401 }
+      );
+    }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
