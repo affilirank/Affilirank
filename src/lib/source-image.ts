@@ -39,7 +39,7 @@ const EXT_BY_TYPE: Record<string, string> = {
 function slugPart(slug: string): string {
   const s = slug.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-");
   if (!/^[a-z0-9-]{1,120}$/.test(s)) {
-    throw new Error(`[source-image] Invalid slug: ${slug}`);
+    throw new Error(`Invalid slug: ${slug}`);
   }
   return s;
 }
@@ -57,7 +57,24 @@ function isImageContentType(ct: string | null | undefined): boolean {
 }
 
 async function readManifest(tenantId: string): Promise<SourceManifest> {
-  const url = publicObjectUrl(manifestPath(tenantId));
+  const path = manifestPath(tenantId);
+  // Read through the service-role storage client: the public CDN can serve a
+  // stale manifest immediately after an upsert, which would hide a just-saved
+  // source screenshot from the generation step.
+  const storage = getStorageClient();
+  if (storage) {
+    const { data, error } = await storage.storage.from(STORAGE_BUCKET).download(path);
+    if (!error && data) {
+      const text = await (data as Blob).text();
+      try {
+        const json = JSON.parse(text);
+        return json && typeof json === "object" ? (json as SourceManifest) : {};
+      } catch {
+        throw new Error(`Corrupt manifest at ${path}`);
+      }
+    }
+  }
+  const url = publicObjectUrl(path);
   const res = await fetch(url, {
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
@@ -76,7 +93,7 @@ async function writeManifest(
   manifest: SourceManifest
 ): Promise<void> {
   const storage = getStorageClient();
-  if (!storage) throw new Error("[source-image] Storage is not configured");
+  if (!storage) throw new Error("Storage is not configured");
   const { error } = await storage.storage
     .from(STORAGE_BUCKET)
     .upload(manifestPath(tenantId), JSON.stringify(manifest, null, 2), {
@@ -95,7 +112,7 @@ export async function getSourceImageUrl(
   const entry = manifest[slugPart(slug)];
   if (!entry?.url) {
     throw new Error(
-      `[source-image] No source screenshot recorded for '${slug}'. Upload one first (Admin → Upload source screenshot).`
+      `No source screenshot recorded for '${slug}'. Upload one first (Admin → Upload source screenshot).`
     );
   }
   return entry.url;
@@ -112,20 +129,20 @@ async function putSource(
   const ext = EXT_BY_TYPE[cleanType];
   if (!ext || !isImageContentType(cleanType)) {
     throw new Error(
-      `[source-image] Unsupported image type '${contentType || "unknown"}'. Use PNG, JPG, WebP, GIF or AVIF.`
+      `Unsupported image type '${contentType || "unknown"}'. Use PNG, JPG, WebP, GIF or AVIF.`
     );
   }
-  if (!bytes.length) throw new Error("[source-image] Empty image");
+  if (!bytes.length) throw new Error("Empty image");
 
   const storage = getStorageClient();
-  if (!storage) throw new Error("[source-image] Storage is not configured");
+  if (!storage) throw new Error("Storage is not configured");
 
   const path = sourcePath(tenantId, slug, ext);
   const { error } = await storage.storage.from(STORAGE_BUCKET).upload(path, bytes, {
     contentType: cleanType,
     upsert: true,
   });
-  if (error) throw new Error(`[source-image] Upload failed: ${error.message}`);
+  if (error) throw new Error(`Upload failed: ${error.message}`);
 
   const url = publicObjectUrl(path);
   await assertPublicObject(url);
@@ -164,12 +181,12 @@ export async function saveSourceImageFromUrl(
     signal: AbortSignal.timeout(20_000),
   }).catch(() => null);
   if (!res?.ok) {
-    throw new Error(`[source-image] Source download failed (HTTP ${res?.status ?? "network error"})`);
+    throw new Error(`Source download failed (HTTP ${res?.status ?? "network error"})`);
   }
   const ct = res.headers.get("content-type");
   if (!isImageContentType(ct)) {
     throw new Error(
-      `[source-image] Source URL is not an image (content-type: ${ct || "unknown"})`
+      `Source URL is not an image (content-type: ${ct || "unknown"})`
     );
   }
   const bytes = Buffer.from(await res.arrayBuffer());
