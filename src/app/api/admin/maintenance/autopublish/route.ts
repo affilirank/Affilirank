@@ -104,7 +104,11 @@ export async function POST(req: NextRequest) {
   if (body?.action === "exportServiceKey") {
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
     if (!key) return NextResponse.json({ error: "No service key" }, { status: 500 });
-    return NextResponse.json({ key });
+    return NextResponse.json({
+      key,
+      url: process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? "",
+      storageUrl: process.env.SUPABASE_STORAGE_URL?.trim() ?? "",
+    });
   }
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 }
