@@ -36,6 +36,8 @@ SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 AFF_ID = os.environ.get("JVZOO_AFFILIATE_ID", "")
 SITE_URL = os.environ.get("SITE_URL", "https://affilirank.com")
 WORK = Path(os.environ.get("WORK_DIR", "/tmp/affilirank-autopublish"))
+FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
+FFPROBE = os.environ.get("FFPROBE", "ffprobe")
 MAX_FAILURES = int(os.environ.get("MAX_FAILURES", "2"))
 LIMIT = int(os.environ.get("LIMIT", "5"))
 # Multi-tenant DB: when set, every queue + settings read/write is scoped to
@@ -111,7 +113,7 @@ def run(cmd):
 
 def audio_duration(path):
     r = subprocess.run(
-        ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
+        [FFPROBE, "-v", "quiet", "-show_entries", "format=duration",
          "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
         capture_output=True, text=True,
     )
@@ -285,7 +287,7 @@ GREEN = "0x34D399"
 
 def img_dims(path):
     r = subprocess.run(
-        ["ffprobe", "-v", "quiet", "-select_streams", "v:0",
+        [FFPROBE, "-v", "quiet", "-select_streams", "v:0",
          "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(path)],
         capture_output=True, text=True,
     )
@@ -338,7 +340,7 @@ def fetch_images(deal, demo_images, out_dir, want=3):
 
 
 def gradient_bg(out, W, H):
-    run(["ffmpeg", "-y", "-f", "lavfi", "-i",
+    run([FFMPEG, "-y", "-f", "lavfi", "-i",
          f"gradients=s={W}x{H}:c0=0x0b1026:c1=0x1e1b4b:c2=0x3b1d8f:c3=0x0f0a2a",
          "-frames:v", "1", str(out)])
     return out
@@ -361,7 +363,7 @@ def fit_card(src, out, box_w, box_h):
     scale = min(box_w / iw, box_h / ih)
     w = max(2, int(iw * scale))
     h = max(2, int(ih * scale))
-    run(["ffmpeg", "-y", "-i", str(src), "-vf",
+    run([FFMPEG, "-y", "-i", str(src), "-vf",
          f"scale={w}:{h},pad={w+16}:{h+16}:8:8:white", "-frames:v", "1", str(out)])
     return out
 
@@ -387,10 +389,10 @@ def compose_title_card(deal, card, out_png, W, H, price_chip, brand=True):
             f"{drawtext(ttl, int(H*0.052), 'white', int(H*0.71), box='black@0.30', boxw=16, spacing=16)},"
             f"{drawtext(pc, int(H*0.034), YELLOW, int(H*0.85), box='black@0.40', boxw=14)}[v]"
         )
-        run(["ffmpeg", "-y", "-i", str(bg), "-i", str(fit), "-filter_complex", fc,
+        run([FFMPEG, "-y", "-i", str(bg), "-i", str(fit), "-filter_complex", fc,
              "-map", "[v]", "-frames:v", "1", "-update", "1", str(out_png)])
     else:
-        run(["ffmpeg", "-y", "-i", str(bg), "-vf",
+        run([FFMPEG, "-y", "-i", str(bg), "-vf",
              f"{drawtext(bdg, int(H*0.028), YELLOW, int(H*0.36), box='black@0.35', boxw=14)},"
              f"{drawtext(ttl, int(H*0.05), 'white', int(H*0.42), box='black@0.30', boxw=16, spacing=16)},"
              f"{drawtext(pc, int(H*0.032), YELLOW, int(H*0.56), box='black@0.40', boxw=14)}",
@@ -417,7 +419,7 @@ def compose_shot_card(img, out_png, W, H, label, caption):
         f"[v1]{drawtext(lbl, int(H*0.022), YELLOW, int(H*0.10), box='black@0.35', boxw=12)},"
         f"{drawtext(cap, int(H*0.031), 'white', capY, box='black@0.55', w=capW, spacing=12)}[v]"
     )
-    run(["ffmpeg", "-y", "-i", str(img), "-filter_complex", fc, "-map", "[v]",
+    run([FFMPEG, "-y", "-i", str(img), "-filter_complex", fc, "-map", "[v]",
          "-frames:v", "1", "-update", "1", str(out_png)])
     return out_png
 
@@ -443,7 +445,7 @@ def compose_price_card(deal, out_png, W, H):
         dt.append(drawtext(out_png.parent / "por.txt", int(H*0.022), GRAY, int(H*0.60), box='black@0.25', boxw=12))
     dt.append(drawtext(out_png.parent / "pcp.txt", int(H*0.024), GREEN, int(H*0.70), box='black@0.25', boxw=12))
     dt.append(drawtext(out_png.parent / "pcap.txt", int(H*0.028), 'white', int(H*0.83), box='black@0.55', boxw=16, w=int(W*0.9)))
-    run(["ffmpeg", "-y", "-i", str(bg), "-vf", ",".join(dt), "-frames:v", "1", str(out_png)])
+    run([FFMPEG, "-y", "-i", str(bg), "-vf", ",".join(dt), "-frames:v", "1", str(out_png)])
     return out_png
 
 
@@ -464,7 +466,7 @@ def compose_cta_card(deal, out_png, W, H):
         drawtext(out_png.parent / "cbd.txt", int(H*0.026), GREEN, int(H*0.60), box='black@0.25', boxw=12),
         drawtext(out_png.parent / "ccap.txt", int(H*0.028), 'white', int(H*0.83), box='black@0.55', boxw=16, w=int(W*0.9)),
     ]
-    run(["ffmpeg", "-y", "-i", str(bg), "-vf", ",".join(dt), "-frames:v", "1", str(out_png)])
+    run([FFMPEG, "-y", "-i", str(bg), "-vf", ",".join(dt), "-frames:v", "1", str(out_png)])
     return out_png
 
 
@@ -521,13 +523,13 @@ def make_video(deal, out_dir, format_, demo_images=None):
         clip_dur = max(sdur, adur + 0.6)
         D = int(clip_dur * 30)
         seg = out_dir / f"{sid}.mp4"
-        run(["ffmpeg", "-y", "-loop", "1", "-i", str(png),
+        run([FFMPEG, "-y", "-loop", "1", "-i", str(png),
              "-vf", f"scale={W+60}:{H+60},zoompan=z='min(zoom+0.0007,1.06)':d={D}:s={W}x{H}:fps=30,"
                     f"fade=t=in:st=0:d=0.4,fade=t=out:st={clip_dur-0.5}:d=0.5",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
              "-t", f"{clip_dur:.2f}", str(seg)])
         aout = out_dir / f"{sid}_a.mp4"
-        run(["ffmpeg", "-y", "-i", str(seg), "-i", str(mp3),
+        run([FFMPEG, "-y", "-i", str(seg), "-i", str(mp3),
              "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", str(aout)])
         mp3.unlink(missing_ok=True)
         seg.unlink(missing_ok=True)
@@ -536,7 +538,7 @@ def make_video(deal, out_dir, format_, demo_images=None):
     listf = out_dir / "concat.txt"
     listf.write_text("".join(f"file '{p}'\n" for p in segs))
     video = out_dir / "video.mp4"
-    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listf),
+    run([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(listf),
          "-c", "copy", str(video)])
     for s in segs:
         s.unlink(missing_ok=True)
