@@ -33,6 +33,7 @@ from pathlib import Path
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+STORAGE_KEY = os.environ.get("SUPABASE_STORAGE_SERVICE_ROLE_KEY", SERVICE_KEY)
 AFF_ID = os.environ.get("JVZOO_AFFILIATE_ID", "")
 SITE_URL = os.environ.get("SITE_URL", "https://affilirank.com")
 WORK = Path(os.environ.get("WORK_DIR", "/tmp/affilirank-autopublish"))
@@ -696,13 +697,13 @@ def set_deal_status(deal_id, status, video_id=None, url=None):
 
 
 def upload_storage(path, data, ctype="image/png"):
-    """Upload bytes to the public previews bucket (upsert). Returns HTTP code."""
-    url = f"{SUPABASE_URL}/storage/v1/object/previews/{path}"
+    """Upload bytes to the canonical public previews bucket (upsert)."""
+    url = f"{storage_base()}/storage/v1/object/previews/{path}"
     req = urllib.request.Request(
         url, data=data, method="POST",
         headers={
-            "apikey": SERVICE_KEY,
-            "Authorization": f"Bearer {SERVICE_KEY}",
+            "apikey": STORAGE_KEY,
+            "Authorization": f"Bearer {STORAGE_KEY}",
             "Content-Type": ctype,
             "x-upsert": "true",
         },
@@ -718,12 +719,12 @@ def propagate_thumbnail(deal, thumb_path):
     OG image for the deal page. Best-effort — never blocks the upload."""
     slug = deal.get("slug") or deal["id"]
     try:
-        path = f"deals/{slug}.png"
+        path = f"deals/{TENANT_ID}/{slug}.png"
         code = upload_storage(path, thumb_path.read_bytes())
         if code not in (200, 201):
             print(f"  [warn] thumb upload -> HTTP {code}")
             return
-        hero_url = f"{SUPABASE_URL}/storage/v1/object/public/previews/{path}"
+        hero_url = f"{storage_base()}/storage/v1/object/public/previews/{path}"
         rest(f"/products?id=eq.{urllib.parse.quote(deal['id'])}",
              "PATCH", {"hero_image": hero_url})
         blogs = rest(f"/blog_posts?select=id&deal_id=eq.{urllib.parse.quote(deal['id'])}") or []
