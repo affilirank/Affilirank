@@ -37,6 +37,7 @@ AFF_ID = os.environ.get("JVZOO_AFFILIATE_ID", "")
 SITE_URL = os.environ.get("SITE_URL", "https://affilirank.com")
 WORK = Path(os.environ.get("WORK_DIR", "/tmp/affilirank-autopublish"))
 MAX_FAILURES = int(os.environ.get("MAX_FAILURES", "2"))
+LIMIT = int(os.environ.get("LIMIT", "5"))
 # Multi-tenant DB: when set, every queue + settings read/write is scoped to
 # this tenant (its own YouTube connection, autopublish settings, deals). Run
 # the worker once per tenant. Unset = legacy single-tenant behavior (settings
@@ -844,7 +845,7 @@ def download_source_image(slug, out_dir):
 
 
 def fetch_pending():
-    q = "/products?select=*&auto_post_status=eq.pending&limit=5"
+    q = f"/products?select=*&auto_post_status=eq.pending&limit={LIMIT}"
     if TENANT_ID:
         q += f"&tenant_id=eq.{urllib.parse.quote(TENANT_ID)}"
     # Never pick up a deal that already has a video — retry safety.
