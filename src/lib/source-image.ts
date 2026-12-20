@@ -48,6 +48,11 @@ function manifestPath(tenantId: string): string {
   return `sources/${tenantId}/manifest.json`;
 }
 
+/** Per-slug link object avoids read-modify-write races on a shared manifest. */
+function sourceLinkPath(tenantId: string, slug: string): string {
+  return `sources/${tenantId}/${slugPart(slug)}.url`;
+}
+
 function sourcePath(tenantId: string, slug: string, ext: string): string {
   return `sources/${tenantId}/${slugPart(slug)}.${ext}`;
 }
@@ -108,14 +113,27 @@ export async function getSourceImageUrl(
   tenantId: string,
   slug: string
 ): Promise<string> {
-  const manifest = await readManifest(tenantId);
-  const entry = manifest[slugPart(slug)];
-  if (!entry?.url) {
+  const path = sourceLinkPath(tenantId, slug);
+  let text: string | null = null;
+  const storage = getStorageClient();
+  if (storage) {
+    const { data, error } = await storage.storage.from(STORAGE_BUCKET).download(path);
+    if (!error && data) text = await (data as Blob).text();
+  }
+  if (!text) {
+    const res = await fetch(publicObjectUrl(path), {
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+    if (res?.ok) text = await res.text();
+  }
+  const url = text?.trim();
+  if (!url?.startsWith("https://")) {
     throw new Error(
       `No source screenshot recorded for '${slug}'. Upload one first (Admin → Upload source screenshot).`
     );
   }
-  return entry.url;
+  return url;
 }
 
 async function putSource(
@@ -155,11 +173,36 @@ async function putSource(
     bytes: bytes.length,
     updatedAt: new Date().toISOString(),
   };
-  const manifest = await readManifest(tenantId);
-  const { slug: _slug, ...stored } = info;
-  manifest[info.slug] = stored;
-  if (sourceUrl) manifest[info.slug].sourceUrl = sourceUrl;
-  await writeManifest(tenantId, manifest);
+  // Authoritative per-slug link object (unique path, no shared-state race).
+  const linkPath = sourceLinkPath(tenantId, slug);
+  const { error: linkError } = await storage.storage
+    .from(STORAGE_BUCKET)
+    .upload(linkPath, url, {
+      contentType: "text/plain",
+      upsert: true,
+    });
+  if (linkError) {
+    throw new Error(`Source link upload failed: ${linkError.message}`);
+  }
+  const check = await storage.storage.from(STORAGE_BUCKET).download(linkPath);
+  if (check.error || !check.data) {
+    throw new Error(`Source link verification failed: ${check.error?.message ?? "missing object"}`);
+  }
+
+  // Best-effort human-readable manifest (not used for generation lookups).
+  try {
+    const manifest = await readManifest(tenantId);
+    const { slug: _slug, ...stored } = info;
+    manifest[info.slug] = stored;
+    if (sourceUrl) manifest[info.slug].sourceUrl = sourceUrl;
+    await writeManifest(tenantId, manifest);
+  } catch (e) {
+    console.warn("[source-image] manifest update skipped", {
+      tenantId,
+      slug: info.slug,
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
 
   console.info("[source-image] saved", {
     tenantId,
