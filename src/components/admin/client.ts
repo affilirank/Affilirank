@@ -67,6 +67,16 @@ export const adminApi = {
       signal: AbortSignal.timeout(70_000),
     });
   },
+  uploadSourceImage: (file: File, slug: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("slug", slug);
+    return api<{ url: string; path: string }>("/api/admin/source-image", {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(70_000),
+    });
+  },
   regenerateBlog: (dealId: string) =>
     api<BlogPost>("/api/blogs", {
       method: "POST",

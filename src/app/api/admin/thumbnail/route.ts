@@ -36,6 +36,7 @@ export async function POST(request: NextRequest) {
       tenantId: tenant.id,
       dealId: deal.id,
       slug: deal.slug,
+      model: result.model,
     });
     return NextResponse.json(result);
   } catch (error) {

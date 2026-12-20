@@ -6,6 +6,7 @@ import {
   publicObjectUrl,
 } from "@/lib/storage";
 import { getYoutubeAuth } from "@/lib/youtube";
+import { getSourceImageUrl } from "@/lib/source-image";
 import type { Deal } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -127,7 +128,7 @@ async function genImage(
   images: InlineImage[],
   key: string,
   model: string = GEMINI_MODEL
-): Promise<Buffer> {
+): Promise<{ buffer: Buffer; model: string }> {
   const body = {
     contents: [{ parts: [{ text: prompt }, ...images] }],
     generationConfig: {
@@ -143,18 +144,23 @@ async function genImage(
   });
   if (!res.ok) {
     if (model !== FALLBACK_MODEL) {
+      console.warn("[gemini] primary model failed, falling back", {
+        from: model,
+        to: FALLBACK_MODEL,
+        status: res.status,
+      });
       return genImage(prompt, images, key, FALLBACK_MODEL);
     }
     const text = await res.text().catch(() => "");
     throw new Error(
-      `Gemini API HTTP ${res.status}: ${text.slice(0, 300)}`
+      `Gemini API HTTP ${res.status} on ${model}: ${text.slice(0, 300)}`
     );
   }
   const resp = await res.json();
   for (const cand of resp?.candidates ?? []) {
     for (const part of cand?.content?.parts ?? []) {
       if (part?.inlineData?.data) {
-        return Buffer.from(part.inlineData.data, "base64");
+        return { buffer: Buffer.from(part.inlineData.data, "base64"), model };
       }
     }
   }
@@ -169,7 +175,7 @@ async function genImage(
 export async function generateAiThumbnail(
   tenantId: string,
   deal: Deal
-): Promise<{ hero_image: string }> {
+): Promise<{ hero_image: string; model: string }> {
   // Every failure is tagged with its stage and surfaced in the API response.
   const at = async <T>(stage: string, fn: () => Promise<T>): Promise<T> => {
     try {
@@ -187,18 +193,26 @@ export async function generateAiThumbnail(
   const title = shortName(deal.title);
   const price = fmtPrice(deal.price, deal.currency) || "LIFETIME DEAL";
 
-  const images: InlineImage[] = [];
-  if (deal.hero_image?.trim()) {
-    images.push(
-      await at("download-product-image", () => downloadImage(deal.hero_image!.trim()))
-    );
-  }
-  images.push(await at("download-avatar", () => downloadImage(avatarUrl)));
+  // IMAGE 1 comes ONLY from the canonical source screenshot manifest. The
+  // deal's hero_image (possibly an already-generated poster) is never used.
+  const sourceUrl = await at("source-image", () =>
+    getSourceImageUrl(tenantId, deal.slug)
+  );
+  const images: InlineImage[] = [
+    await at("download-product-image", () => downloadImage(sourceUrl)),
+    await at("download-avatar", () => downloadImage(avatarUrl)),
+  ];
 
   const expression = GIG_EXPRESSIONS[hashStr(deal.slug) % GIG_EXPRESSIONS.length];
-  const data = await at("gemini-image", () =>
+  const generated = await at("gemini-image", () =>
     genImage(buildPrompt(title, price, expression), images, key)
   );
+  const data = generated.buffer;
+  console.info("[gemini] model used", {
+    tenantId,
+    slug: deal.slug,
+    model: generated.model,
+  });
 
   const sb = await createSupabaseServerClient();
   if (!sb) throw new Error("[database] Supabase is not configured");
@@ -229,5 +243,5 @@ export async function generateAiThumbnail(
     if (error) throw new Error(error.message);
   });
 
-  return { hero_image: heroImage };
+  return { hero_image: heroImage, model: generated.model };
 }

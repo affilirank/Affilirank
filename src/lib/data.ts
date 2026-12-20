@@ -48,17 +48,6 @@ const KNOWN_HVRK_THUMBNAILS: Record<string, string> = {
   "viralreelai-bundle": "viralreelai-bundle.png",
 };
 
-// Permanent local thumbnail assets (committed in public/deal-thumbnails/).
-// Used as reliable fallbacks when storage objects are missing or hero_image is broken.
-const KNOWN_LOCAL_THUMBNAILS: Record<string, string> = {
-  "agentic-agency-bundle-complete-local-marketing-system":
-    "/deal-thumbnails/agentic-agency-bundle.png",
-  "personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount":
-    "/deal-thumbnails/personaible-everything-bundle.png",
-  "fablefox-ai": "/deal-thumbnails/fablefox-ai.png",
-  "clawbooks-ai": "/deal-thumbnails/clawbooks-ai.png",
-};
-
 function storagePublicBase(): string {
   return (
     process.env.SUPABASE_STORAGE_URL ||
@@ -70,28 +59,12 @@ function storagePublicBase(): string {
 }
 
 function normalizePublicStorageUrl(url: string | null | undefined, slug?: string): string | null {
-  // Force permanent local fallback for known-problematic deals.
-  if (slug && KNOWN_LOCAL_THUMBNAILS[slug]) {
-    // Keep an explicitly-set non-broken storage/public image if it's a real image URL on our storage;
-    // otherwise prefer the permanent local asset.
-    const local = KNOWN_LOCAL_THUMBNAILS[slug];
-    if (!url) return local;
-    // If current value is the known broken mckq host or a non-image JVZoo page, force local.
-    if (url.includes(BROKEN_STORAGE_HOST)) return local;
-    if (/jvzoo\.com\/|jvzoo\.net\//i.test(url) && !/\.(png|jpe?g|webp|gif)(\?|$)/i.test(url)) return local;
-    // If it's already our local asset, keep it.
-    if (url === local) return local;
-  }
   if (!url) return url ?? null;
 
-  // Known broken mckq host: map to verified hvrk file by slug when available,
-  // or to the permanent local asset for deals with no storage object.
+  // Known broken mckq host: map to verified hvrk file by slug when available.
   if (url.includes(BROKEN_STORAGE_HOST)) {
     if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
       return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
-    }
-    if (slug && KNOWN_LOCAL_THUMBNAILS[slug]) {
-      return KNOWN_LOCAL_THUMBNAILS[slug];
     }
     // Unknown slug — best-effort host swap.
     return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);

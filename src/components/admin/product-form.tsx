@@ -36,6 +36,9 @@ export function ProductFormPanel({
   const [heroFile, setHeroFile] = useState<File | null>(null);
   const [heroUploading, setHeroUploading] = useState(false);
   const [heroMessage, setHeroMessage] = useState<string | null>(null);
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [sourceUploading, setSourceUploading] = useState(false);
+  const [sourceMessage, setSourceMessage] = useState<string | null>(null);
 
   const set = <K extends keyof DealDraft>(key: K, value: DealDraft[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
@@ -286,6 +289,69 @@ export function ProductFormPanel({
                 )}
               >
                 {heroMessage}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3">
+            <label className={label}>Source screenshot (for Generate AI)</label>
+            <p className="mb-2 text-[11px] text-white/40">
+              Upload the real product UI screenshot here. Gemini uses this as
+              IMAGE 1 — it never reads the poster/hero image, so repeated
+              generations cannot feed a poster back in.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                onChange={(e) => {
+                  setSourceFile(e.target.files?.[0] ?? null);
+                  setSourceMessage(null);
+                }}
+                className="min-w-0 flex-1 text-[11px] text-white/60 file:mr-2 file:rounded-lg file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-[11px] file:font-semibold file:text-white/80 hover:file:bg-white/20"
+              />
+              <button
+                type="button"
+                disabled={!sourceFile || sourceUploading || busy}
+                onClick={async () => {
+                  if (!sourceFile) return;
+                  setSourceUploading(true);
+                  setSourceMessage(null);
+                  try {
+                    const slug = slugify(draft.title) || "deal";
+                    const res = await adminApi.uploadSourceImage(
+                      sourceFile,
+                      slug
+                    );
+                    setSourceMessage(`Source saved: ${res.path}`);
+                  } catch (e) {
+                    setSourceMessage(
+                      e instanceof Error ? e.message : "Source upload failed"
+                    );
+                  } finally {
+                    setSourceUploading(false);
+                  }
+                }}
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-3 text-[11px] font-semibold text-emerald-100 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {sourceUploading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                Upload source
+              </button>
+            </div>
+            {sourceMessage && (
+              <p
+                className={cn(
+                  "mt-2 break-words text-[11px]",
+                  sourceMessage.startsWith("Source saved")
+                    ? "text-emerald-300"
+                    : "text-amber-300"
+                )}
+              >
+                {sourceMessage}
               </p>
             )}
           </div>
