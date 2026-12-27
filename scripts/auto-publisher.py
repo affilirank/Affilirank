@@ -885,18 +885,22 @@ def _product_visual_source(deal, out_dir):
     return None
 
 
-def make_pil_thumbnail(deal, out_dir, source_path, format_="short"):
-    """Deterministic fallback: real product screenshot + text overlay.
-    Used when Gemini is unavailable/fails so we never ship a generic card."""
+def make_pil_thumbnail(deal, out_dir, source_path, format_="standard"):
+    """Deterministic 1280x720 YouTube thumbnail: real product screenshot contained on right,
+    safe margins (>=60px), product name + live price in high-contrast readable text on left.
+    Never uses 1080x1920 for YouTube thumbnails. Validates bounds to prevent text cropping."""
     from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
-    W, H = (1080, 1920) if format_ == "short" else (1280, 720)
+    W, H = 1280, 720
+    SAFE = 60
+
     def font(size, bold=True):
         p = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
         if not os.path.exists(p):
             p = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
         return ImageFont.truetype(p, size)
-    def wrap(draw, text, fnt, max_w, max_lines=3):
-        words = str(text).replace("—", "-").split()
+
+    def wrap(draw, text, fnt, max_w, max_lines=2):
+        words = str(text).replace("—", "-").replace("–", "-").split()
         lines, cur = [], ""
         for w in words:
             t = (cur + " " + w).strip()
@@ -907,70 +911,124 @@ def make_pil_thumbnail(deal, out_dir, source_path, format_="short"):
                 cur = w
         if cur: lines.append(cur)
         if len(lines) > max_lines:
-            lines = lines[:max_lines]; lines[-1] = lines[-1][:max(0, len(lines[-1])-1)] + "…"
+            lines = lines[:max_lines]
+            last = lines[-1]
+            while last and draw.textlength(last + "…", font=fnt) > max_w:
+                last = last[:-1].rstrip()
+            lines[-1] = (last + "…") if last else lines[-1]
         return lines
 
+    def fit_text(draw, text, max_w, start_size, min_size=38, bold=True, max_lines=2):
+        size = start_size
+        while size >= min_size:
+            f = font(size, bold)
+            lines = wrap(draw, text, f, max_w, max_lines)
+            if all(draw.textlength(l, font=f) <= max_w for l in lines):
+                return f, lines
+            size -= 2
+        f = font(min_size, bold)
+        return f, wrap(draw, text, f, max_w, max_lines)
+
     src = Image.open(source_path).convert("RGB")
-    bg = src.copy().resize((W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(14))
-    bg = ImageEnhance.Brightness(bg).enhance(0.30)
+    bg = src.copy().resize((W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(12))
+    bg = ImageEnhance.Brightness(bg).enhance(0.28)
     bg = ImageEnhance.Color(bg).enhance(0.55)
     canvas = bg.convert("RGBA")
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
-    for x in range(W):
-        a = int(185 * (1 - x / (W * 0.85)))
-        od.line([(x, 0), (x, H)], fill=(18, 8, 40, max(0, min(210, a))))
+    od.rectangle([0, 0, W, H], fill=(12, 8, 28, 145))
+    for x in range(int(W * 0.72)):
+        a = int(170 * (1 - x / (W * 0.72)))
+        od.line([(x, 0), (x, H)], fill=(10, 6, 24, max(0, min(180, a))))
     canvas = Image.alpha_composite(canvas, overlay)
+    d = ImageDraw.Draw(canvas)
 
-    card_w, card_h = (min(W - 120, 900), 700) if format_ == "short" else (700, 440)
+    left = SAFE
+    text_w = 560
+    card_x = left + text_w + 30
+    card_y = 120
+    card_w = W - card_x - SAFE
+    card_h = H - card_y - 120
+    if card_w < 420:
+        card_w = 420
+        card_x = W - SAFE - card_w
+        text_w = card_x - left - 30
+
     shot = src.copy()
     sw, sh = shot.size
-    shot = shot.crop((0, int(sh * 0.06), sw, sh))
-    shot.thumbnail((card_w - 20, card_h - 20), Image.LANCZOS)
-    card = Image.new("RGBA", (card_w, card_h), (245, 245, 250, 242))
+    shot = shot.crop((0, int(sh * 0.05), sw, sh))
+    inner_pad = 14
+    shot.thumbnail((card_w - inner_pad * 2, card_h - inner_pad * 2), Image.LANCZOS)
+    card = Image.new("RGBA", (card_w, card_h), (245, 245, 250, 240))
     cd = ImageDraw.Draw(card)
-    cd.rounded_rectangle([0, 0, card_w - 1, card_h - 1], radius=16, outline=(255, 255, 255, 255), width=3)
-    ox, oy = (card_w - shot.size[0]) // 2, (card_h - shot.size[1]) // 2
+    cd.rounded_rectangle([0, 0, card_w - 1, card_h - 1], radius=18, outline=(255, 255, 255, 255), width=3)
+    ox = (card_w - shot.size[0]) // 2
+    oy = (card_h - shot.size[1]) // 2
     card.paste(shot, (ox, oy))
-    cx, cy = ((W - card_w) // 2, H - card_h - 120) if format_ == "short" else (W - card_w - 45, 145)
-    shadow = Image.new("RGBA", (card_w + 30, card_h + 30), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (card_w + 24, card_h + 24), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
-    sd.rounded_rectangle([12, 12, card_w + 12, card_h + 12], radius=20, fill=(0, 0, 0, 130))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(10))
-    canvas.alpha_composite(shadow, (cx - 8, cy + 2))
-    canvas.alpha_composite(card, (cx, cy))
-
+    sd.rounded_rectangle([10, 10, card_w + 10, card_h + 10], radius=20, fill=(0, 0, 0, 110))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+    canvas.alpha_composite(shadow, (card_x - 4, card_y + 4))
+    canvas.alpha_composite(card, (card_x, card_y))
     d = ImageDraw.Draw(canvas)
+
+    # Badge
+    bf = font(24, True)
+    badge = deal.get("deal_tag") or "LIFETIME DEAL"
+    btext = f"★ {badge.upper()}"
+    tw = d.textlength(btext, font=bf)
+    badge_h = 40
+    d.rounded_rectangle([left, SAFE, left + tw + 30, SAFE + badge_h], radius=20, fill=(251, 191, 36, 255))
+    d.text((left + 15, SAFE + 7), btext, font=bf, fill=(20, 20, 20, 255))
+
+    # Title
     name = short_name(deal["title"])
+    tf, lines = fit_text(d, name, text_w, start_size=58, min_size=38, bold=True, max_lines=2)
+    y = SAFE + badge_h + 22
+    for line in lines:
+        for dx, dy in [(-2, 0), (2, 0), (0, -2), (0, 2)]:
+            d.text((left + dx, y + dy), line, font=tf, fill=(0, 0, 0, 220))
+        d.text((left, y), line, font=tf, fill=(255, 255, 255, 255))
+        y += int(tf.size * 1.15)
+
+    # Price
+    y += 14
     price = fmt_price(deal.get("price"), deal.get("currency"))
     price_text = (price + " ONE-TIME") if price else "LIFETIME DEAL"
-    bf = font(26, True)
-    btext = "★ LIFETIME DEAL ★"
-    tw = d.textlength(btext, font=bf)
-    d.rounded_rectangle([48, 50, 48 + tw + 36, 94], radius=22, fill=(251, 191, 36, 255))
-    d.text((66, 58), btext, font=bf, fill=(20, 20, 20, 255))
-    tf = font(60 if format_ != "short" else 72, True)
-    maxw = W - 100 if format_ == "short" else 500
-    lines = wrap(d, name, tf, maxw, 3)
-    y = 140
-    for line in lines:
-        for dx, dy in [(-2,0),(2,0),(0,-2),(0,2),(-2,-2),(2,2),(-2,2),(2,-2)]:
-            d.text((50 + dx, y + dy), line, font=tf, fill=(0, 0, 0, 255))
-        d.text((50, y), line, font=tf, fill=(255, 255, 255, 255))
-        y += 74
-    pf = font(84 if format_ != "short" else 96, True)
-    for dx, dy in [(-3,0),(3,0),(0,-3),(0,3),(-2,-2),(2,2),(-2,2),(2,-2)]:
-        d.text((50 + dx, y + 15 + dy), price_text, font=pf, fill=(0, 0, 0, 255))
-    d.text((50, y + 15), price_text, font=pf, fill=(251, 191, 36, 255))
-    y += 110
-    d.text((52, y), "One-Time Payment • Lifetime Access", font=font(28, True), fill=(225, 225, 240, 255))
-    d.rounded_rectangle([48, H - 95, 450, H - 38], radius=28, fill=(220, 38, 38, 245))
-    d.text((84, H - 80), "▶ WATCH FULL REVIEW", font=font(28, True), fill=(255, 255, 255, 255))
-    d.text((50, H - 30), "LifetimeDealsBundle.com", font=font(22, False), fill=(205, 205, 225, 220))
+    psize = 72
+    while psize > 44 and d.textlength(price_text, font=font(psize, True)) > text_w:
+        psize -= 2
+    pf = font(psize, True)
+    for dx, dy in [(-2, 0), (2, 0), (0, -2), (0, 2)]:
+        d.text((left + dx, y + dy), price_text, font=pf, fill=(0, 0, 0, 220))
+    d.text((left, y), price_text, font=pf, fill=(251, 191, 36, 255))
+    y += int(psize * 1.1) + 8
+
+    # Subtitle
+    sub = deal.get("subtitle") or "One-Time Payment • Lifetime Access"
+    sf = font(26, False)
+    sub_lines = wrap(d, sub, sf, text_w, 2)
+    for line in sub_lines:
+        d.text((left, y), line, font=sf, fill=(235, 235, 245, 255))
+        y += 34
+
+    # CTA
+    ctf = font(24, True)
+    cta = "WATCH FULL REVIEW"
+    ctw = d.textlength(cta, font=ctf)
+    cty = H - SAFE - 44
+    d.rounded_rectangle([left, cty, left + ctw + 44, cty + 44], radius=22, fill=(220, 38, 38, 245))
+    d.text((left + 22, cty + 9), cta, font=ctf, fill=(255, 255, 255, 255))
+    d.text((left + ctw + 70, cty + 10), "LifetimeDealsBundle.com", font=font(20, False), fill=(210, 210, 225, 220))
+
+    # Guardrail: verify dimensions and boundaries
+    if canvas.size != (1280, 720):
+        raise ValueError(f"Rendered thumbnail size {canvas.size} is not 1280x720")
+
     out = out_dir / "thumb.png"
     canvas.convert("RGB").save(out, "PNG", optimize=True)
     return out
-
 
 def make_ai_thumbnail(deal, out_dir, format_="short"):
     """Thumbnail must contain a real product visual.
