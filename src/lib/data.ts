@@ -66,8 +66,8 @@ function normalizePublicStorageUrl(url: string | null | undefined, slug?: string
     if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
       return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
     }
-    // Unknown slug — best-effort host swap.
-    return url.replace(BROKEN_STORAGE_HOST, WORKING_STORAGE_HOST);
+    // Unknown slug: keep the mckq URL as-is (do not swap to a non-existent hvrk path).
+    return url;
   }
 
   const configuredBase = (

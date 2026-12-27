@@ -62,16 +62,15 @@ async function resolveShareImage(
         : deal.hero_image
     );
   }
-  const storageBase = (
-    process.env.SUPABASE_STORAGE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    ""
-  )
-    .trim()
-    .replace(/\/$/, "");
-  if (storageBase) {
-    const root = `${storageBase.replace(/\/$/, "")}/storage/v1/object/public/previews`;
+  const storageBases = [
+    process.env.SUPABASE_STORAGE_URL,
+    process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL,
+    process.env.NEXT_PUBLIC_SUPABASE_URL,
+  ]
+    .map((v) => (v || "").trim().replace(/\/$/, ""))
+    .filter(Boolean);
+  for (const storageBase of Array.from(new Set(storageBases))) {
+    const root = `${storageBase}/storage/v1/object/public/previews`;
     candidates.push(
       `${root}/og/${tenantId}/${deal.slug}.png`,
       `${root}/og/${deal.slug}.png`,

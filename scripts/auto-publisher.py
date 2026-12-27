@@ -224,7 +224,7 @@ def build_description(deal):
     highlights = [strip_tags(h) for h in (deal.get("highlights") or []) if strip_tags(h)]
     coupon = deal.get("coupon_code")
     affiliate = (deal.get("affiliate_url") or "").strip()
-    main_link = blog_page_url(deal)
+    main_link = affiliate or blog_page_url(deal)
 
     lines = [f"{name} — Full Review ({time.strftime('%Y')}) | Lifetime Deal on JVZoo", ""]
     lines.append(summary)
@@ -238,8 +238,11 @@ def build_description(deal):
         for h in highlights[:5]:
             lines.append(f"• {h}")
         lines.append("")
-    lines.append(f"🔗 GET {name.upper()} HERE:")
+    lines.append(f"🔗 GET {name.upper()} HERE (official link):")
     lines.append(main_link)
+    lines.append("")
+    lines.append("📝 Full review & details:")
+    lines.append(blog_page_url(deal))
     lines.append("")
     funnel = deal.get("funnel_links") or []
     bundle = (deal.get("bundle_url") or "").strip()
@@ -250,7 +253,7 @@ def build_description(deal):
                 break
     if bundle:
         lines.append("🚀 BEST VALUE — The Full Bundle:")
-        lines.append(blog_page_url(deal))
+        lines.append(bundle)
         lines.append("")
     for fl in funnel:
         label = fl.get("label") or "Upgrade"
@@ -722,7 +725,7 @@ def propagate_thumbnail(deal, thumb_path):
         path = f"deals/{TENANT_ID}/{slug}.png"
         code = upload_storage(path, thumb_path.read_bytes())
         if code not in (200, 201):
-            print(f"  [warn] thumb upload -> HTTP {code}")
+            print(f"  [warn] thumb upload -> HTTP {code}; keeping existing hero/cover")
             return
         hero_url = f"{storage_base()}/storage/v1/object/public/previews/{path}"
         rest(f"/products?id=eq.{urllib.parse.quote(deal['id'])}",
@@ -743,7 +746,7 @@ def propagate_thumbnail(deal, thumb_path):
             print(f"  [warn] og image failed: {e}")
         print(f"  thumb propagated: {hero_url}")
     except Exception as e:
-        print(f"  [warn] thumb propagation failed: {e}")
+        print(f"  [warn] thumb propagation failed (keeping existing hero/cover): {e}")
 
 
 def storage_base():
@@ -829,14 +832,18 @@ def mark_published(slug, video_id, url, title=""):
 
 def source_image_url(slug):
     """Canonical source screenshot pointer written by the admin thumbnail flow."""
-    url = f"{storage_base()}/storage/v1/object/public/previews/sources/{TENANT_ID}/{slug}.url"
-    try:
-        req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            value = r.read().decode().strip()
-        return value if value.startswith("https://") else None
-    except Exception:
-        return None
+    bases=[storage_base(), (os.environ.get("SUPABASE_URL") or "").rstrip("/")]
+    for base in [b for b in bases if b]:
+        url = f"{base}/storage/v1/object/public/previews/sources/{TENANT_ID}/{slug}.url"
+        try:
+            req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                value = r.read().decode().strip()
+            if value.startswith("https://"):
+                return value
+        except Exception:
+            pass
+    return None
 
 
 def download_source_image(slug, out_dir):
