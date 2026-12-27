@@ -864,8 +864,122 @@ def fetch_pending():
     return rows or []
 
 
-def make_ai_thumbnail(deal, out_dir):
-    """AI thumbnail from the canonical source screenshot (never hero_image)."""
+def _product_visual_source(deal, out_dir):
+    """Real product visual: canonical source screenshot, then local frame.
+    Never use hero_image (may itself be a generated thumbnail)."""
+    slug = deal.get("slug") or deal["id"]
+    source = download_source_image(slug, out_dir)
+    if source and source.exists() and source.stat().st_size >= 1500:
+        return source
+    # Direct source object (no .url pointer) from either storage base.
+    for base in [storage_base(), (os.environ.get("SUPABASE_URL") or "").rstrip("/")]:
+        if not base:
+            continue
+        url = f"{base}/storage/v1/object/public/previews/sources/{TENANT_ID}/{slug}.png"
+        dest = out_dir / "source.png"
+        if download_image(url, dest, min_bytes=1500):
+            return dest
+    frame = Path("/tmp/affilirank-thumbs/frames") / f"{slug}.jpg"
+    if frame.exists() and frame.stat().st_size >= 1500:
+        return frame
+    return None
+
+
+def make_pil_thumbnail(deal, out_dir, source_path, format_="short"):
+    """Deterministic fallback: real product screenshot + text overlay.
+    Used when Gemini is unavailable/fails so we never ship a generic card."""
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+    W, H = (1080, 1920) if format_ == "short" else (1280, 720)
+    def font(size, bold=True):
+        p = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        if not os.path.exists(p):
+            p = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        return ImageFont.truetype(p, size)
+    def wrap(draw, text, fnt, max_w, max_lines=3):
+        words = str(text).replace("—", "-").split()
+        lines, cur = [], ""
+        for w in words:
+            t = (cur + " " + w).strip()
+            if draw.textlength(t, font=fnt) <= max_w:
+                cur = t
+            else:
+                if cur: lines.append(cur)
+                cur = w
+        if cur: lines.append(cur)
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]; lines[-1] = lines[-1][:max(0, len(lines[-1])-1)] + "…"
+        return lines
+
+    src = Image.open(source_path).convert("RGB")
+    bg = src.copy().resize((W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(14))
+    bg = ImageEnhance.Brightness(bg).enhance(0.30)
+    bg = ImageEnhance.Color(bg).enhance(0.55)
+    canvas = bg.convert("RGBA")
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    for x in range(W):
+        a = int(185 * (1 - x / (W * 0.85)))
+        od.line([(x, 0), (x, H)], fill=(18, 8, 40, max(0, min(210, a))))
+    canvas = Image.alpha_composite(canvas, overlay)
+
+    card_w, card_h = (min(W - 120, 900), 700) if format_ == "short" else (700, 440)
+    shot = src.copy()
+    sw, sh = shot.size
+    shot = shot.crop((0, int(sh * 0.06), sw, sh))
+    shot.thumbnail((card_w - 20, card_h - 20), Image.LANCZOS)
+    card = Image.new("RGBA", (card_w, card_h), (245, 245, 250, 242))
+    cd = ImageDraw.Draw(card)
+    cd.rounded_rectangle([0, 0, card_w - 1, card_h - 1], radius=16, outline=(255, 255, 255, 255), width=3)
+    ox, oy = (card_w - shot.size[0]) // 2, (card_h - shot.size[1]) // 2
+    card.paste(shot, (ox, oy))
+    cx, cy = ((W - card_w) // 2, H - card_h - 120) if format_ == "short" else (W - card_w - 45, 145)
+    shadow = Image.new("RGBA", (card_w + 30, card_h + 30), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.rounded_rectangle([12, 12, card_w + 12, card_h + 12], radius=20, fill=(0, 0, 0, 130))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(10))
+    canvas.alpha_composite(shadow, (cx - 8, cy + 2))
+    canvas.alpha_composite(card, (cx, cy))
+
+    d = ImageDraw.Draw(canvas)
+    name = short_name(deal["title"])
+    price = fmt_price(deal.get("price"), deal.get("currency"))
+    price_text = (price + " ONE-TIME") if price else "LIFETIME DEAL"
+    bf = font(26, True)
+    btext = "★ LIFETIME DEAL ★"
+    tw = d.textlength(btext, font=bf)
+    d.rounded_rectangle([48, 50, 48 + tw + 36, 94], radius=22, fill=(251, 191, 36, 255))
+    d.text((66, 58), btext, font=bf, fill=(20, 20, 20, 255))
+    tf = font(60 if format_ != "short" else 72, True)
+    maxw = W - 100 if format_ == "short" else 500
+    lines = wrap(d, name, tf, maxw, 3)
+    y = 140
+    for line in lines:
+        for dx, dy in [(-2,0),(2,0),(0,-2),(0,2),(-2,-2),(2,2),(-2,2),(2,-2)]:
+            d.text((50 + dx, y + dy), line, font=tf, fill=(0, 0, 0, 255))
+        d.text((50, y), line, font=tf, fill=(255, 255, 255, 255))
+        y += 74
+    pf = font(84 if format_ != "short" else 96, True)
+    for dx, dy in [(-3,0),(3,0),(0,-3),(0,3),(-2,-2),(2,2),(-2,2),(2,-2)]:
+        d.text((50 + dx, y + 15 + dy), price_text, font=pf, fill=(0, 0, 0, 255))
+    d.text((50, y + 15), price_text, font=pf, fill=(251, 191, 36, 255))
+    y += 110
+    d.text((52, y), "One-Time Payment • Lifetime Access", font=font(28, True), fill=(225, 225, 240, 255))
+    d.rounded_rectangle([48, H - 95, 450, H - 38], radius=28, fill=(220, 38, 38, 245))
+    d.text((84, H - 80), "▶ WATCH FULL REVIEW", font=font(28, True), fill=(255, 255, 255, 255))
+    d.text((50, H - 30), "LifetimeDealsBundle.com", font=font(22, False), fill=(205, 205, 225, 220))
+    out = out_dir / "thumb.png"
+    canvas.convert("RGB").save(out, "PNG", optimize=True)
+    return out
+
+
+def make_ai_thumbnail(deal, out_dir, format_="short"):
+    """Thumbnail must contain a real product visual.
+    Try Gemini first; on any failure (incl. 402) fall back to a PIL overlay on
+    the real product screenshot. Never ship a generic/no-visual card."""
+    source = _product_visual_source(deal, out_dir)
+    if not source:
+        stage_log("thumbnail", "error", deal["slug"], "No product screenshot/visual available — holding publish")
+        return None, "missing-product-visual"
     try:
         path = Path(__file__).resolve().parent / "make-ai-thumbnails.py"
         spec = importlib.util.spec_from_file_location("make_ai_thumbnails", path)
@@ -873,25 +987,25 @@ def make_ai_thumbnail(deal, out_dir):
         sys.modules["make_ai_thumbnails"] = mod
         spec.loader.exec_module(mod)
         if not getattr(mod, "KEY", ""):
-            stage_log("thumbnail", "skip", deal["slug"], "No Gemini key — design engine")
-            return None, "ffmpeg-design-engine"
+            raise RuntimeError("No Gemini key configured")
         av = mod.WORK / "avatar.png"
         if not av.exists():
             download_image(mod.AVATAR_URL, av, min_bytes=2000)
-        source = download_source_image(deal["slug"], out_dir)
-        frame = mod.FRAMES / f"{deal['slug']}.jpg"
-        thumb_image = source if source else (frame if frame.exists() else None)
-        if not thumb_image:
-            stage_log("thumbnail", "skip", deal["slug"], "No source screenshot — design engine")
-            return None, "ffmpeg-design-engine"
         out = out_dir / "thumb.png"
-        mod.make_one(deal, av, deal["slug"], thumb_image=thumb_image, out=out)
+        mod.make_one(deal, av, deal["slug"], thumb_image=source, out=out)
         model = getattr(mod, "MODEL", "gemini-3.1-flash-image")
         stage_log("thumbnail", "ok", deal["slug"], f"AI thumbnail via {model}", model=model)
         return out, model
     except Exception as e:
-        stage_log("thumbnail", "error", deal["slug"], f"AI thumbnail failed: {e}")
-        return None, "ffmpeg-design-engine"
+        msg = str(e)
+        stage_log("thumbnail", "error", deal["slug"], f"Gemini/AI thumbnail failed ({msg}); using product-screenshot PIL fallback — no generic card")
+        try:
+            out = make_pil_thumbnail(deal, out_dir, source, format_=format_)
+            stage_log("thumbnail", "ok", deal["slug"], "Fallback thumbnail built from real product screenshot + overlay", model="pil-product-screenshot")
+            return out, "pil-product-screenshot"
+        except Exception as e2:
+            stage_log("thumbnail", "error", deal["slug"], f"PIL fallback failed: {e2} — holding publish")
+            return None, "thumbnail-failed"
 
 
 def process_deal(deal, format_, face_url=None, face_enabled=True):
@@ -913,8 +1027,9 @@ def process_deal(deal, format_, face_url=None, face_enabled=True):
         stage_log("render", "ok", slug, f"Rendering {format_} video")
         demo = (DEMO_ASSETS.get(slug) or {}).get("demo_images") or []
         video = make_video(deal, out_dir, format_, demo_images=demo)
-        thumb, model = make_ai_thumbnail(deal, out_dir)
-        thumb = thumb or make_thumbnail(deal, out_dir, None, format_=format_)
+        thumb, model = make_ai_thumbnail(deal, out_dir, format_=format_)
+        if not thumb:
+            raise RuntimeError(f"Thumbnail guardrail: no matching product-visual thumbnail (model={model}); publish held for review")
         print(f"  video: {video.stat().st_size/1e6:.1f} MB")
 
         # Single pass: generated thumbnail goes to the deal stream, blog and OG.
