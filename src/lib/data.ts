@@ -35,25 +35,19 @@ const WORKING_STORAGE_BASE = `https://${WORKING_STORAGE_HOST}`;
 
 // Verified hvrk preview files (2026-12-18). Maps deal slug -> filename in previews/deals/.
 const KNOWN_HVRK_THUMBNAILS: Record<string, string> = {
-  "sora-ai-unlimited": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/sora-ai-unlimited.png",
-  "browseragent-bundle": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/browseragent-bundle.png",
-  "signal-droid": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/signal-droid.png",
-  "viralreelai-bundle": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/viralreelai-bundle.png",
-  "viralrevenueai": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/viralrevenueai.png",
-  "virofeed-ai-live": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/virofeed-ai-live.png",
-  "writix-all-inclusive": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/writix-all-inclusive.png",
-  "agentic-agency-bundle-complete-local-marketing-system": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/agentic-agency-bundle-complete-local-marketing-system.png",
-  "callfluent-2-0-bundle-callfluent-ai": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/callfluent-2-0-bundle-callfluent-ai.png",
-  "fablefox-ai": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/fablefox-ai.png",
-  "clawbooks-ai": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/clawbooks-ai.png",
-  "personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/personaible-everything-bundle-lock-in-everything-at-an-exclusive-60-discount.png",
-  "productspilot-premium": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/productspilot-premium.png",
-  "onemanarmy-deploy-your-ai-army-in-5-minutes": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/onemanarmy-deploy-your-ai-army-in-5-minutes.png",
-  "geo-optimizer": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/geo-optimizer.png",
-  "aigrampa": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/aigrampa.png",
-  "superaffiliatesai-bundle": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/superaffiliatesai-bundle.png",
-  "contentclaw-bundle": "https://mckqmyekgnpzhjdcqqxg.supabase.co/storage/v1/object/public/previews/deals/cb399d0e-941e-477c-a6ab-23c307329621/contentclaw-bundle.png",
+  "superaffiliatesai-bundle": "superaffiliatesai-bundle.png",
+  "onemanarmy-deploy-your-ai-army-in-5-minutes": "onemanarmy-deploy-your-ai-army-in-5-minutes.png",
+  "writix-all-inclusive": "writix-all-inclusive.png",
+  "viralrevenueai": "viralrevenueai.png",
+  "callfluent-2-0-bundle-callfluent-ai": "callfluent-2-0-bundle-callfluent-ai.png",
+  "sora-ai-unlimited": "dont-close-sora-ai-unlimited.png",
+  "contentclaw-bundle": "contentclaw-bundle.png",
+  "signal-droid": "signal-droid.png",
+  "virofeed-ai-live": "virofeed-ai-live.png",
+  "browseragent-bundle": "browseragent-bundle.png",
+  "viralreelai-bundle": "viralreelai-bundle.png",
 };
+
 function storagePublicBase(): string {
   return (
     process.env.SUPABASE_STORAGE_URL ||
@@ -70,7 +64,7 @@ function normalizePublicStorageUrl(url: string | null | undefined, slug?: string
   // Known broken mckq host: map to verified hvrk file by slug when available.
   if (url.includes(BROKEN_STORAGE_HOST)) {
     if (slug && KNOWN_HVRK_THUMBNAILS[slug]) {
-      return KNOWN_HVRK_THUMBNAILS[slug];
+      return `${storagePublicBase()}/storage/v1/object/public/previews/deals/${KNOWN_HVRK_THUMBNAILS[slug]}`;
     }
     // Unknown slug: keep the mckq URL as-is (do not swap to a non-existent hvrk path).
     return url;
